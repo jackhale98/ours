@@ -5,7 +5,7 @@
  * `payload` is `nonce || ciphertext` sealed with the space key on the
  * sender's device (core `sealNotification`).
  */
-import type { Env } from '../env';
+import { type Env, num } from '../env';
 import { bytesOf, toB64Url } from '../lib/crypto';
 import { encryptPush } from './encrypt';
 import { isPushEndpoint, type VapidKeys, vapidAuthorization } from './vapid';
@@ -213,10 +213,20 @@ export function quietUntil(
   return now - (now % 60_000) + wait * 60_000;
 }
 
-/** Rows per user per run, rows per run, and outgoing requests per run (Workers Free allows 50 subrequests). */
+/** Rows per user per run, so one person's backlog can't hold up everyone else's. */
 const PER_USER_PER_RUN = 5;
+/**
+ * Rows and outgoing requests per run, by default within the Workers Free
+ * plan's 50 subrequests per invocation; PUSH_ROWS_PER_RUN and
+ * PUSH_REQUESTS_PER_RUN raise them on Workers Paid.
+ */
 const ROWS_PER_RUN = 40;
 const REQUESTS_PER_RUN = 40;
+/**
+ * A run starts no new delivery after this long, well inside CLAIM_MS, so a
+ * slow run can't overlap the next one's claims and send something twice.
+ */
+const RUN_MS = 45_000;
 /** A claimed row that was not finished is retried after this long, up to MAX_ATTEMPTS times. */
 const CLAIM_MS = 5 * 60_000;
 const MAX_ATTEMPTS = 3;
@@ -230,6 +240,9 @@ const TOO_LATE_MS = 3_600_000;
  */
 export async function sendDue(env: Env, now = Date.now()): Promise<number> {
   if (!vapidKeys(env)) return 0;
+  const rowsPerRun = num(env.PUSH_ROWS_PER_RUN, ROWS_PER_RUN);
+  const requestsPerRun = num(env.PUSH_REQUESTS_PER_RUN, REQUESTS_PER_RUN);
+  const started = Date.now();
   await env.DB.prepare('DELETE FROM reminders WHERE fire_at < ? OR attempts >= ?')
     .bind(now - TOO_LATE_MS, MAX_ATTEMPTS)
     .run();
@@ -243,7 +256,7 @@ export async function sendDue(env: Env, now = Date.now()): Promise<number> {
      ORDER BY n, fire_at
      LIMIT ?4`,
   )
-    .bind(now, now - CLAIM_MS, PER_USER_PER_RUN, ROWS_PER_RUN)
+    .bind(now, now - CLAIM_MS, PER_USER_PER_RUN, rowsPerRun)
     .all<{
       id: string;
       space_id: string;
@@ -267,7 +280,7 @@ export async function sendDue(env: Env, now = Date.now()): Promise<number> {
   const release: string[] = [];
   for (const [i, r] of due.results.entries()) {
     if (!claimed[i]?.meta.changes) continue;
-    if (requests >= REQUESTS_PER_RUN) {
+    if (requests >= requestsPerRun || Date.now() - started > RUN_MS) {
       release.push(r.id);
       continue;
     }
@@ -289,7 +302,7 @@ export async function sendDue(env: Env, now = Date.now()): Promise<number> {
         scope: r.scope,
         payload: bytesOf(r.payload),
       },
-      { ttlSeconds: 3600, urgency: 'high', budget: REQUESTS_PER_RUN - requests },
+      { ttlSeconds: 3600, urgency: 'high', budget: requestsPerRun - requests },
       now,
     );
     requests += result.requests;

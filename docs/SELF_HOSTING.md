@@ -1,6 +1,6 @@
 # Self-hosting
 
-Run your own Ours: the web app on GitHub Pages and the API on a Cloudflare Worker with a D1 database. Both free tiers are enough for a household. Check Cloudflare's current Workers and D1 free-tier limits on their pricing pages; they change. Allow about 15 minutes.
+Run your own Ours: the web app on GitHub Pages and the API on a Cloudflare Worker with a D1 database. Both free tiers are enough for a household (see `PUSH_ROWS_PER_RUN` below for the one setting to change on Workers Paid). Check Cloudflare's current Workers and D1 free-tier limits on their pricing pages; they change. Allow about 15 minutes.
 
 You need: a GitHub account, a Cloudflare account, and (for real sign-in emails) an account with an email API such as Resend, with a sending domain you control.
 
@@ -122,6 +122,7 @@ Pull from upstream into your fork and push. Migrations run before the new Worker
 | Web build repo variable `TURNSTILE_SITE_KEY` | `VITE_TURNSTILE_SITE_KEY` | Turnstile site key for the sign-in screen. Set it together with `TURNSTILE_SECRET`: with only the secret, sign-in fails. Adds `https://challenges.cloudflare.com` to the page's CSP. |
 | `wrangler secret put` | `RATE_LIMIT_SALT` | Random string used to hash rate-limit keys and to key the hash of emailed sign-in codes. Required when `EMAIL_PROVIDER` is `resend`. |
 | `wrangler.jsonc` vars | `MAX_SPACES_PER_USER`, `MAX_DEVICES_PER_USER`, `MAX_SPACE_BYTES`, `MAX_PUSHES_PER_MINUTE`, `MAX_PUSHES_PER_HOUR` | Quotas (defaults 3, 10, 20 MB, 120 sync pushes a minute, 60 notifications an hour). |
+| `wrangler.jsonc` vars | `PUSH_ROWS_PER_RUN`, `PUSH_REQUESTS_PER_RUN` | Notifications sent per cron run, once a minute (defaults 40 and 40, within the Workers Free plan's 50 subrequests per run). On Workers Paid, raise them (production uses 200 and 400) and keep `limits.cpu_ms` as a ceiling; on Free, remove the `limits` block and these two vars from `env.production`. |
 | `wrangler.jsonc` vars | `INACTIVE_WARN_DAYS`, `INACTIVE_GRACE_DAYS` | Inactive accounts get a warning email after this many days (default 365) and are deleted this many days later (default 30). Keep the privacy policy in step. |
 | `wrangler.jsonc` vars | `VAPID_SUBJECT` | Web Push contact (`mailto:` or https; defaults to `APP_URL`). |
 | Secrets | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Web Push key pair. None set = notifications off. See "Notifications" below. |

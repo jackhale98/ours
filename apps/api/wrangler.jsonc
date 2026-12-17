@@ -67,6 +67,10 @@
         "MAX_SPACE_BYTES": "20971520",
         "MAX_PUSHES_PER_MINUTE": "120",
         "MAX_PUSHES_PER_HOUR": "60",
+        // Workers Paid: notifications sent per cron run (each minute). The
+        // defaults (40 and 40) fit the Free plan's 50 subrequests per run.
+        "PUSH_ROWS_PER_RUN": "200",
+        "PUSH_REQUESTS_PER_RUN": "400",
         // Key rotation (ADR 0013), signed off in security review 0005.
         "ROTATION": "on",
         // Passkey unlock (ADR 0015), signed off in security review 0006.
@@ -83,7 +87,12 @@
           "migrations_dir": "migrations"
         }
       ],
-      "triggers": { "crons": ["* * * * *"] }
+      "triggers": { "crons": ["* * * * *"] },
+      // Workers Paid bills CPU by the millisecond: a ceiling per invocation,
+      // so a runaway bug fails instead of running up the bill. Requests use a
+      // few milliseconds; a full notification run well under a second.
+      // (Workers Free has its own 10 ms limit: remove this block there.)
+      "limits": { "cpu_ms": 10000 }
     }
   }
 }

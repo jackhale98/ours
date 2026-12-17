@@ -39,6 +39,13 @@ export interface Env {
   MAX_PUSHES_PER_MINUTE?: string;
   /** Notifications a user may send per hour (default 60). */
   MAX_PUSHES_PER_HOUR?: string;
+  /**
+   * Notifications sent per cron run (each minute): due rows, and outgoing
+   * requests to push services. Defaults (40 and 40) fit the Workers Free plan's
+   * 50 subrequests per invocation; raise them on Workers Paid.
+   */
+  PUSH_ROWS_PER_RUN?: string;
+  PUSH_REQUESTS_PER_RUN?: string;
   /** Inactive accounts: warn after this many days without activity, delete this many days later. */
   INACTIVE_WARN_DAYS?: string;
   INACTIVE_GRACE_DAYS?: string;

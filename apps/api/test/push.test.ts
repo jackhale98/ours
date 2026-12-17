@@ -541,6 +541,44 @@ describe('push routes', () => {
     expect(sent.length).toBeLessThanOrEqual(40);
   });
 
+  it('sends as many per run as PUSH_ROWS_PER_RUN and PUSH_REQUESTS_PER_RUN allow, the rest next run', async () => {
+    // Only this test's rows: earlier tests may leave some due.
+    await env.DB.prepare('DELETE FROM reminders').run();
+    const { sam, spaceId } = await couple();
+    const phone = await browser();
+    await call('/push/subscription', { token: sam.token, method: 'PUT', body: phone.subscription });
+    const now = Date.now();
+    await call('/push/reminders', {
+      token: sam.token,
+      method: 'PUT',
+      body: {
+        space_id: spaceId,
+        items: [0, 1, 2].map((i) => ({
+          fire_at: now + 1000 + i,
+          key_version: 1,
+          payload: sealed(spaceId, `c${i}`),
+        })),
+      },
+    });
+    const sent = capturePushes();
+    // Room for two rows but one request: one goes, the other waits its turn.
+    await sendDue({ ...env, PUSH_ROWS_PER_RUN: '2', PUSH_REQUESTS_PER_RUN: '1' }, now + 10_000);
+    expect(sent).toHaveLength(1);
+    const left = await env.DB.prepare(
+      'SELECT attempts, claimed_at FROM reminders WHERE target_user_id = ? ORDER BY fire_at',
+    )
+      .bind(sam.userId)
+      .all<{ attempts: number; claimed_at: number | null }>();
+    expect(left.results).toHaveLength(2);
+    // Not attempted for lack of room: no attempt used up, free for the next run.
+    for (const r of left.results) {
+      expect(r.attempts).toBe(0);
+      expect(r.claimed_at).toBeNull();
+    }
+    await sendDue({ ...env, PUSH_ROWS_PER_RUN: '5', PUSH_REQUESTS_PER_RUN: '5' }, now + 20_000);
+    expect(sent).toHaveLength(3);
+  });
+
   it('retries after a failed run and keeps working subscriptions (review M2)', async () => {
     const { sam, spaceId } = await couple();
     const phone = await browser();
