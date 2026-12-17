@@ -215,9 +215,17 @@ test('filters, shortcuts and the agenda going further (review 0009, P-8, P-10, P
     .click();
   const picker = page.getByRole('dialog', { name: 'Go to a day' });
   await picker.getByRole('button', { name: 'Next month' }).click();
-  await picker.getByRole('button', { name: /^Wed, Dec 9/ }).click();
+  // The 9th of next month, whenever this runs ("Wed, Dec 9" in November).
+  const ninth = await page.evaluate(() => {
+    const now = new Date();
+    const d = new Date(now.getFullYear(), now.getMonth() + 1, 9, 12);
+    const dow = d.toLocaleDateString('en-US', { weekday: 'short' });
+    const mon = d.toLocaleDateString('en-US', { month: 'short' });
+    return { label: `${dow}, ${mon} 9`, range: `${mon} 9 – 15` };
+  });
+  await picker.getByRole('button', { name: new RegExp(`^${ninth.label}`) }).click();
   await expect(picker).toHaveCount(0);
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(/Dec 9 – 15/);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(new RegExp(ninth.range));
   await expect(page.locator('.day.today')).toHaveCount(0);
   await page.getByRole('button', { name: 'Back to today' }).click();
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(/This week/);
