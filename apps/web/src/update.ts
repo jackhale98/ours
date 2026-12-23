@@ -12,6 +12,14 @@ import { signal } from '@preact/signals';
 
 /** A new build is downloaded and waiting for the go-ahead. */
 export const updateReady = signal(false);
+/** Another window switched to a new build: this one's code is gone, and only a reload helps. */
+let replaced = false;
+
+if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller)
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    replaced = true;
+    updateReady.value = true;
+  });
 
 let registration: ServiceWorkerRegistration | null = null;
 let waiting: ServiceWorker | null = null;
@@ -44,8 +52,8 @@ export function watchForUpdates(reg: ServiceWorkerRegistration): void {
   setInterval(check, 30 * 60_000);
 }
 
-/** Look now; resolves once the check (and any download) is done. */
-export async function checkForUpdate(): Promise<'ready' | 'latest' | 'offline'> {
+/** Look now; resolves once the check (and any download, up to 15 seconds) is done. */
+export async function checkForUpdate(): Promise<'ready' | 'downloading' | 'latest' | 'offline'> {
   if (updateReady.value) return 'ready';
   if (!registration) return 'latest';
   try {
@@ -66,21 +74,25 @@ export async function checkForUpdate(): Promise<'ready' | 'latest' | 'offline'> 
       });
     });
     found(registration.waiting);
+    if (!updateReady.value && installing.state === 'installing') return 'downloading';
   }
   return updateReady.value ? 'ready' : 'latest';
 }
 
 /** Switch to the new build and reload into it. */
 export function applyUpdate(): void {
-  if (!waiting) {
+  if (!waiting || replaced || waiting.state !== 'installed') {
     location.reload();
     return;
   }
   let reloading = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
+  const reload = () => {
     if (reloading) return;
     reloading = true;
     location.reload();
-  });
+  };
+  navigator.serviceWorker.addEventListener('controllerchange', reload);
   waiting.postMessage('skip-waiting');
+  // If the switch never comes, a reload still helps.
+  setTimeout(reload, 4000);
 }

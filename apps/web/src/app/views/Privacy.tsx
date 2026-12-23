@@ -3,9 +3,12 @@ import { generateRecoveryPhrase, safetyCode } from '@ours/core/crypto';
 import { signal } from '@preact/signals';
 import { currentSafetyCode } from '../../account/session';
 import { setTheme, type ThemePref, theme } from '../../theme';
+import { PartnerInviteCard } from '../invite';
 import { mode, names, SPACE_ID, setViewer, spaceKey, updateSettings, viewer } from '../model';
 import { weekStartsOn } from '../select';
+import { SETTINGS_SECTIONS, settingsSection } from '../settingsnav';
 import { Avatar, Icon, toast } from '../ui';
+import { VersionCard } from '../version';
 import {
   AccountCard,
   DevicesCard,
@@ -14,15 +17,9 @@ import {
   RecoveryCard,
   SecureCard,
 } from './AccountCards';
-
-/** Key rotation UI (ADR 0013): off until security review 0005's findings are fixed. */
-
-import { PartnerInviteCard } from '../invite';
-import { SETTINGS_SECTIONS, settingsSection } from '../settingsnav';
-import { VersionCard } from '../version';
 import { CalendarsCard } from './Calendars';
 import { DataCard } from './DataCard';
-import { PersonLook } from './PersonLook';
+import { NameCard, PersonLook } from './PersonLook';
 import { EveningCard, RemindersCard } from './RemindersCard';
 
 const REPO = 'https://github.com/jackhale98/ours';
@@ -204,6 +201,7 @@ export function PrivacyView() {
               </section>
             )}
 
+            <NameCard />
             <section class="card" aria-labelledby="theme-h">
               <h2 class="h3" id="theme-h">
                 Appearance

@@ -31,6 +31,8 @@ export type Hit =
   | { kind: 'note'; id: string; planId: string; planTitle: string; text: string }
   | { kind: 'item'; id: string; item: ItemEntry; list: ListEntry }
   | { kind: 'list'; id: string; list: ListEntry }
+  /** A plan the partner removed, in "New from …". */
+  | { kind: 'gone'; id: string; title: string; when: string }
   | {
       kind: 'import';
       id: string;
@@ -43,10 +45,22 @@ export type Hit =
 
 const MAX_PER_KIND = 50;
 const YEAR = 366 * 86_400_000;
+/** Enough for any repeat's next day: 29 February can be eight years off. */
+const FAR_AHEAD = 9 * YEAR;
+/** Years looked back through for when a finished series last happened. */
+const FAR_BACK = 50;
 
-/** Lower case, accents removed: "Café" matches "cafe". */
+/**
+ * Lower case, accents removed: "Café" matches "cafe". Phones type curly
+ * apostrophes and quotes, so those match the straight ones too.
+ */
 export function fold(s: string): string {
-  return s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  return s
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[‘’ʼ′´`]/g, "'")
+    .replace(/[“”″]/g, '"')
+    .toLowerCase();
 }
 
 export function terms(query: string): string[] {
@@ -69,14 +83,22 @@ export function nextTime(
   if (e.rec.kind !== 'event') return { when: null, occ: null, up: false };
   const d = e.rec.data;
   try {
-    const ahead = expand(d, at, at + YEAR, zone)[0];
+    // A single plan is where it is, however far off; a series is walked a year
+    // at a time, and only on if there's nothing.
+    const ahead = d.rrule
+      ? (expand(d, at, at + YEAR, zone)[0] ?? expand(d, at + YEAR, at + FAR_AHEAD, zone)[0])
+      : expand(d, at, Number.MAX_SAFE_INTEGER, zone)[0];
     if (ahead)
       return {
         when: ahead.start,
         occ: d.rrule ? (ahead.movedFrom ?? ahead.localStart) : null,
         up: true,
       };
-    const behind = expand(d, at - YEAR, at, zone).at(-1);
+    let behind: ReturnType<typeof expand>[number] | undefined;
+    if (d.rrule)
+      for (let k = 1; !behind && k <= FAR_BACK; k++)
+        behind = expand(d, at - k * YEAR, at - (k - 1) * YEAR, zone).at(-1);
+    else behind = expand(d, Number.MIN_SAFE_INTEGER, at, zone)[0];
     if (behind)
       return {
         when: behind.start,

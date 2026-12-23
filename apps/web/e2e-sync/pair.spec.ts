@@ -8,96 +8,9 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, expect, type Page, test } from '@playwright/test';
+import { API, allowSignIns, magicLink, newPage, recoveryPhrase, signUp } from './helpers';
 
 const STATE_DIR = new URL('../../api/.wrangler/state/e2e', import.meta.url).pathname;
-
-const API = 'http://localhost:8788';
-
-async function magicLink(page: Page, email: string): Promise<string> {
-  for (let i = 0; i < 50; i++) {
-    const res = await page.request.get(`${API}/dev/outbox?to=${encodeURIComponent(email)}`);
-    const mails = (await res.json()) as { text: string }[];
-    const link = mails.at(-1)?.text.match(/(http\S+#signin=[A-Za-z0-9_-]{43})/)?.[1];
-    if (link) return link;
-    await page.waitForTimeout(100);
-  }
-  throw new Error(`no magic link for ${email}`);
-}
-
-async function signInCode(page: Page, email: string): Promise<string> {
-  for (let i = 0; i < 50; i++) {
-    const res = await page.request.get(`${API}/dev/outbox?to=${encodeURIComponent(email)}`);
-    const mails = (await res.json()) as { text: string }[];
-    const code = mails.at(-1)?.text.match(/^\s+(\d{6})$/m)?.[1];
-    if (code) return code;
-    await page.waitForTimeout(100);
-  }
-  throw new Error(`no sign-in code for ${email}`);
-}
-
-async function signUp(page: Page, email: string, how: 'open' | 'paste' | 'code' = 'open') {
-  await expect(
-    page.getByRole('heading', { name: /Sign in or create an account|Join your partner/ }),
-  ).toBeVisible();
-  await page.getByRole('textbox', { name: 'Email' }).fill(email);
-  await page.getByRole('checkbox', { name: /16 or older/ }).check();
-  await page.getByRole('button', { name: 'Email me a link' }).click();
-  await expect(page.getByRole('heading', { name: 'Check your email' })).toBeVisible();
-  if (how === 'code') {
-    // Typed where it was asked for: works whichever browser opened the email.
-    await page
-      .getByRole('textbox', { name: 'Code from the email' })
-      .fill(await signInCode(page, email));
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    return;
-  }
-  const link = await magicLink(page, email);
-  if (how === 'open') {
-    // A link preview (press and hold on an iPhone) loads the page too: that
-    // alone mustn't use up the link.
-    const preview = await page.context().browser()?.newPage();
-    if (preview) {
-      await preview.goto(link);
-      await expect(preview.getByRole('heading', { name: 'Sign in on this device' })).toBeVisible();
-      await preview.close();
-    }
-    await page.goto(link);
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    return;
-  }
-  // An iPhone Home Screen app can't open the link: it's copied and pasted instead.
-  await page.getByRole('button', { name: 'Paste the sign-in link' }).click();
-  await page.getByRole('textbox', { name: 'Paste the sign-in link' }).fill(link);
-  await page.getByRole('button', { name: 'Use this link' }).click();
-}
-
-async function recoveryPhrase(page: Page) {
-  await expect(page.getByRole('heading', { name: 'Save your recovery phrase' })).toBeVisible();
-  const words = await page
-    .getByRole('list', { name: 'Recovery phrase' })
-    .getByRole('listitem')
-    .allTextContents();
-  expect(words).toHaveLength(12);
-  // One click copies all 12 words, in order, ready to paste back in.
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], {
-    origin: new URL(page.url()).origin,
-  });
-  await page.getByRole('button', { name: 'Copy all 12 words' }).click();
-  await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(words.join(' '));
-  await page.getByRole('button', { name: 'I’ve saved them' }).click();
-  for (const label of await page.locator('label[for^="rc-"]').allTextContents()) {
-    const n = Number(label.replace(/\D/g, ''));
-    await page.getByRole('textbox', { name: label, exact: true }).fill(words[n - 1] ?? '');
-  }
-  await page.getByRole('button', { name: 'Confirm' }).click();
-  return words;
-}
-
-async function newPage(browser: Browser) {
-  const context = await browser.newContext();
-  return context.newPage();
-}
 
 /**
  * Headless browsers can't reach a real push service, so this stands in for
@@ -188,6 +101,8 @@ async function openWebPush(
   );
   return plain.subarray(0, -1).toString('utf8');
 }
+
+test.beforeAll(allowSignIns);
 
 test('sign up, pair, compare safety codes, and sync plans both ways', async ({ browser }) => {
   const stamp = Date.now();
@@ -356,6 +271,50 @@ test('sign up, pair, compare safety codes, and sync plans both ways', async ({ b
   await expect(sam.locator('.ev', { hasText: 'Dinner' }).first()).toBeVisible();
   // Alex's yes is listed among what's new from Alex.
   await expect(sam.locator('section[aria-labelledby="news-h"]')).toContainText('Dinner');
+
+  // Sam asks something offline. The notification waits on Sam's device,
+  // sealed, and goes out once the plan has synced.
+  const pushes = async () =>
+    ((await (await alex.request.get(`${API}/dev/pushes`)).json()) as { endpoint: string }[]).filter(
+      (p) => p.endpoint === alexSub.endpoint,
+    ).length;
+  const told = await pushes();
+  await sam.context().setOffline(true);
+  await sam.keyboard.press('n');
+  await sam.getByRole('textbox', { name: 'What’s the plan?' }).fill('Concert tomorrow 9pm');
+  // It remembers the last one was Sam's own, and private.
+  await sam.getByRole('dialog').getByRole('button', { name: 'Ours' }).click();
+  await sam.getByRole('button', { name: 'Send to Alex' }).click();
+  await expect(sam.locator('.rail .demo')).toHaveText('Offline', { timeout: 15_000 });
+  // Meanwhile Alex looks, and has seen everything there is.
+  await alex.goto('/#plan');
+  await alex.reload();
+  await expect(alex.getByRole('heading', { name: 'This week', exact: true })).toBeVisible();
+  await expect(news).toHaveCount(0);
+  expect(await pushes()).toBe(told);
+  await sam.context().setOffline(false);
+  await expect(sam.locator('.rail .demo')).toHaveText('Synced', { timeout: 15_000 });
+  await expect.poll(pushes, { timeout: 15_000 }).toBe(told + 1);
+  // Written before Alex last looked, but it's new here.
+  await alex.reload();
+  await expect(news).toContainText('Concert', { timeout: 15_000 });
+  await news.getByRole('button', { name: 'Got it' }).click();
+
+  // Sam takes it back while Alex's app is closed: Alex is told what went.
+  await sam
+    .getByRole('button', { name: /Concert/ })
+    .first()
+    .click();
+  await sam.getByRole('button', { name: 'Withdraw request' }).click();
+  await sam.getByRole('button', { name: 'Tap again to confirm' }).click();
+  await expect(sam.locator('.rail .demo')).toHaveText('Synced', { timeout: 15_000 });
+  await alex.reload();
+  await expect(news).toContainText('Concert', { timeout: 15_000 });
+  await expect(news).toContainText('Removed · was');
+  await alex.reload();
+  await expect(news).toContainText('Removed · was');
+  await news.getByRole('button', { name: 'Got it' }).click();
+  await expect(news).toHaveCount(0);
 
   // End-to-end encryption: the server's database files contain none of the
   // plaintext (titles, place, names), only ciphertext.

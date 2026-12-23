@@ -25,7 +25,7 @@ import { byKind, findEntry, nameOf, type Slot, store, viewer } from '../app/mode
 import { allDayParts, duration, remindersOf } from '../app/reminders';
 import { fmtTime, zone } from '../app/select';
 import { ApiError, api } from './api';
-import { kvGet, kvSet } from './db';
+import { kvGet, kvSet, withDb } from './db';
 
 export type PushState =
   | 'unsupported' // this browser has no Web Push
@@ -77,9 +77,24 @@ function supported(): boolean {
   return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 }
 
+/** The server hasn't been asked yet (offline at the start, say). */
+let unasked = false;
+/** Back online or in front: ask again, and send reminders that couldn't be sent. */
+function catchUp(): void {
+  if (!ctx || document.visibilityState !== 'visible') return;
+  if (unasked) void refreshPushState();
+  else if (pushState.value === 'on') scheduleReminders();
+}
+let watching = false;
+
 /** Called by the session once sync is running. */
 export async function startNotifications(next: Context): Promise<void> {
   ctx = next;
+  if (!watching) {
+    watching = true;
+    window.addEventListener('online', catchUp);
+    document.addEventListener('visibilitychange', catchUp);
+  }
   await refreshPushState();
 }
 
@@ -111,6 +126,7 @@ export async function refreshPushState(): Promise<void> {
       subscribed: boolean;
       quiet: { start: number; end: number; tz: string } | null;
     }>('/push/config');
+    unasked = false;
     vapidKey = cfg.key;
     quietHours.value = cfg.quiet ? { start: cfg.quiet.start, end: cfg.quiet.end } : null;
     if (!cfg.key) {
@@ -131,7 +147,16 @@ export async function refreshPushState(): Promise<void> {
     pushState.value = cfg.subscribed && sub && granted ? 'on' : 'off';
     if (pushState.value === 'on') scheduleReminders();
   } catch {
-    // Offline: keep the last state.
+    // Offline: what this device can tell by itself. Reminders are planned
+    // meanwhile, and the server is asked once it can be.
+    unasked = true;
+    if (Notification.permission === 'denied') {
+      pushState.value = 'denied';
+      return;
+    }
+    const sub = await (await registration())?.pushManager.getSubscription().catch(() => null);
+    const known = sub && (await kvGet('push-endpoint').catch(() => undefined)) === sub.endpoint;
+    pushState.value = known && Notification.permission === 'granted' ? 'on' : 'off';
   }
 }
 
@@ -156,7 +181,12 @@ function keyBytes(b64: string): Uint8Array<ArrayBuffer> {
 /** Asks permission (must follow a tap) and subscribes this device. */
 export async function enablePush(): Promise<void> {
   if (!vapidKey) await refreshPushState();
-  if (!vapidKey) throw new Error('Notifications aren’t set up on this server.');
+  if (!vapidKey)
+    throw new Error(
+      unasked
+        ? 'Couldn’t reach Ours. Check your connection and try again.'
+        : 'Notifications aren’t set up on this server.',
+    );
   const permission = await Notification.requestPermission();
   if (permission !== 'granted') {
     pushState.value = permission === 'denied' ? 'denied' : 'off';
@@ -234,30 +264,98 @@ export function sealWith(
 
 const truncate = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
+/** A sealed notification waiting for what it's about to sync, and for a connection. */
+interface Waiting {
+  id: string;
+  space_id: string;
+  /** The record it's about: never announced before it can be opened. */
+  about: string | null;
+  expires: number;
+  sealed: NonNullable<ReturnType<typeof sealWith>>;
+}
+const WAITING = 'notices';
+const MAX_WAITING = 20;
+const NOTICE_TTL_MS = 86_400_000;
+
+async function changeWaiting(fn: (list: Waiting[]) => Waiting[]): Promise<void> {
+  await withDb(async (d) => {
+    const tx = d.transaction('kv', 'readwrite');
+    const list = ((await tx.store.get(WAITING)) as Waiting[] | undefined) ?? [];
+    await tx.store.put(fn(list), WAITING);
+    await tx.done;
+  });
+}
+
 /**
- * Tells the partner's devices, once local changes have synced. Best effort:
- * offline, or with nobody subscribed, nothing happens and the plan still
- * arrives on their next sync.
+ * Sends the notifications that are waiting. One that can't go now (offline,
+ * the server is busy, its record hasn't synced) stays for the next sync, for
+ * up to a day.
+ */
+export async function flushNotices(): Promise<void> {
+  const c = ctx;
+  if (!c) return;
+  const send = async () => {
+    for (const n of (await kvGet<Waiting[]>(WAITING)) ?? []) {
+      const left = n.expires - Date.now();
+      const { about } = n;
+      if (n.space_id === c.spaceId && left > 60_000) {
+        if (about && (await withDb((d) => d.get('outbox', about)))) continue;
+        try {
+          await api('/push/notify', {
+            body: {
+              space_id: c.spaceId,
+              to: 'partner',
+              ttl_seconds: Math.floor(left / 1000),
+              ...n.sealed,
+            },
+          });
+        } catch (err) {
+          const later =
+            !(err instanceof ApiError) ||
+            err.status === 0 ||
+            err.status === 429 ||
+            err.status >= 500;
+          if (later) return;
+          // A clear "no" (the keys changed since): "New from …" still tells them.
+        }
+      }
+      await changeWaiting((list) => list.filter((x) => x.id !== n.id));
+    }
+  };
+  try {
+    // One window at a time, or it would arrive twice.
+    if (navigator.locks) await navigator.locks.request('ours-notices', send);
+    else await send();
+  } catch {
+    // Signing out, or storage closed: tried again after the next sync.
+  }
+}
+
+/**
+ * Tells the partner's devices, once local changes have synced. Offline, it
+ * waits on this device, sealed. With nobody subscribed nothing shows, and the
+ * change is under "New from …" when they open the app.
  */
 export function notifyPartner(input: NotificationInput): void {
   const c = ctx;
   if (!c) return;
-  void c
-    .synced()
-    .then(() => {
-      const sealed = sealFor(
-        {
-          ...input,
-          title: truncate(input.title, 120),
-          body: truncate(input.body, 400),
-        },
-        'partner',
-      );
-      if (!sealed) return;
-      return api('/push/notify', {
-        body: { space_id: c.spaceId, to: 'partner', ...sealed },
-      });
-    })
+  const sealed = sealFor(
+    { ...input, title: truncate(input.title, 120), body: truncate(input.body, 400) },
+    'partner',
+  );
+  if (!sealed) return;
+  void changeWaiting((list) => [
+    ...list.slice(1 - MAX_WAITING),
+    {
+      id: crypto.randomUUID(),
+      space_id: c.spaceId,
+      about: input.record_id ?? null,
+      expires: Date.now() + NOTICE_TTL_MS,
+      sealed,
+    },
+  ])
+    .then(() => c.synced())
+    .then(flushNotices)
     .catch(() => undefined);
 }
 
@@ -475,7 +573,7 @@ export async function syncReminders(): Promise<void> {
     lastReminderSig = sig;
     await kvSet('reminders-sig', sig);
   } catch {
-    // Retried on the next change or app start.
+    // Tried again on the next change, back online, or when the app comes back.
   }
 }
 

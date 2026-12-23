@@ -36,3 +36,8 @@ mycelium-web is GPL-3.0-or-later; Ours is AGPL-3.0-or-later. Both are by the sam
 - Quiet hours are enforced by the server (it must decide when to send), so the user's quiet window and time zone are stored in plaintext, only if set. Reminders the user set for themselves ignore quiet hours.
 - Notifications are sent only after the record they refer to has synced, so a tap always finds it.
 - Local end-to-end tests record pushes instead of sending them (`EMAIL_PROVIDER=dev-outbox`, localhost only) and deliver them to the service worker through the DevTools protocol.
+
+## Update, 2026-12-22
+- A partner notification that can't be sent (offline, the server is busy, its record hasn't synced) waits on the sender's device, already sealed, for up to a day (`flushNotices` in `account/notify.ts`). If the space's keys change meanwhile it is dropped.
+- Push is still best effort: phones, browsers and push services may delay or drop a message. "New from …" is what makes sure nothing is missed. It lists what has reached this device since "Got it", whenever it was written (`account/arrivals.ts`), so a wrong clock or a late sync can't hide a change. A plan the partner removed is kept by name for a week, sealed with the person's own key.
+- "Got it" is per device.

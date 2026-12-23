@@ -7,7 +7,9 @@ import {
   findEntry,
   keptExceptions,
   loadEntries,
+  put,
   setBackend,
+  setEventPrivacy,
   setException,
   updateEvent,
 } from './model';
@@ -113,5 +115,21 @@ describe('keptExceptions', () => {
   it('has nothing to lose without changed days', () => {
     expect(keptExceptions(weekly, { rrule: null })).toEqual([]);
     expect(exceptionsLost(weekly, { rrule: null })).toBe(0);
+  });
+});
+
+describe('making a plan private', () => {
+  it('keeps its checklists on it', () => {
+    const id = createEvent({ ...weekly, rrule: null, privacy: 'full' });
+    const list = put('list', { name: 'Packing', kind: 'todo', private: false, plan_id: id });
+    const planId = () => {
+      const l = findEntry(list);
+      return l?.rec.kind === 'list' ? l.rec.data.plan_id : null;
+    };
+    const hidden = setEventPrivacy(id, true);
+    expect(hidden).not.toBe(id);
+    expect(planId()).toBe(hidden);
+    const shown = setEventPrivacy(hidden, false);
+    expect(planId()).toBe(shown);
   });
 });

@@ -45,6 +45,8 @@ export function VersionCard() {
             const r = await checkForUpdate();
             setBusy(false);
             if (r === 'latest') toast('You have the latest version.');
+            if (r === 'downloading')
+              toast('A new version is downloading. Ours will say when it’s ready.');
             if (r === 'offline') toast('Couldn’t check: you seem to be offline.');
           }}
         >

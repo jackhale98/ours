@@ -2,6 +2,7 @@
 /** Imported calendars and the calendar feed preview (ADR 0011). */
 import { type FeedOccurrence, feedBlocks } from '@ours/core/feed';
 import { normalizeFeedUrl } from '@ours/core/ics';
+import { toWall } from '@ours/core/time';
 import { useRef, useState } from 'preact/hooks';
 import {
   feedOn,
@@ -29,7 +30,7 @@ import {
 import { mode, nameOf, partner, type Slot, viewer } from '../model';
 import { sampleWorkIcs } from '../sample-calendar';
 import { agenda, fmtLong, today, visibleSnapshots, zone } from '../select';
-import { Icon, Marker, toast } from '../ui';
+import { copyText, Icon, Marker, TapAgain, toast } from '../ui';
 
 type Who = 'me' | 'ours' | 'partner';
 
@@ -104,9 +105,7 @@ function CalendarRow({ cal }: { cal: CalendarEntry }) {
           <b>{d.name}</b>
           <span class="small muted">
             {whoLabel(d.owner)} · {d.url ? 'subscription link' : 'imported file'}
-            {d.fetched_at
-              ? ` · updated ${fmtLong(new Date(d.fetched_at).toISOString().slice(0, 10))}`
-              : ''}
+            {d.fetched_at ? ` · updated ${fmtLong(toWall(d.fetched_at, zone).slice(0, 10))}` : ''}
           </span>
         </span>
         <button
@@ -138,6 +137,10 @@ function CalendarRow({ cal }: { cal: CalendarEntry }) {
   );
 }
 
+/** A busy calendar doesn't fit whole: say what was kept. */
+const onlySoonest = (r: { events: number; truncated: boolean }) =>
+  r.truncated ? ` That’s all that fits: only the soonest ${r.events} are kept.` : '';
+
 function AddCalendar() {
   const [name, setName] = useState('');
   const [link, setLink] = useState('');
@@ -159,7 +162,7 @@ function AddCalendar() {
       setLink('');
       toast(
         r.events
-          ? `Imported ${r.events} event${r.events === 1 ? '' : 's'} for the next 60 days${r.truncated ? ' (trimmed to the first 400)' : ''}.`
+          ? `Imported ${r.events} event${r.events === 1 ? '' : 's'} for the next ${SNAPSHOT_DAYS} days.${onlySoonest(r)}`
           : 'No upcoming events found in that calendar.',
       );
     } catch {
@@ -232,7 +235,7 @@ function AddCalendar() {
                   setLink('');
                   setName('');
                   toast(
-                    `Subscribed: ${r.events} event${r.events === 1 ? '' : 's'} in the next ${SNAPSHOT_DAYS} days.${r.truncated ? ' Some were left out (limit 400).' : ''}`,
+                    `Subscribed: ${r.events} event${r.events === 1 ? '' : 's'} in the next ${SNAPSHOT_DAYS} days.${onlySoonest(r)}`,
                   );
                 } catch (err) {
                   toast(
@@ -413,8 +416,11 @@ function FeedControls() {
             type="button"
             class="btn sm"
             onClick={async () => {
-              await navigator.clipboard?.writeText(url).catch(() => {});
-              toast('Link copied. In your calendar app, add a calendar “from URL”.');
+              toast(
+                (await copyText(url))
+                  ? 'Link copied. In your calendar app, add a calendar “from URL”.'
+                  : 'Couldn’t copy. Select the link and copy it yourself.',
+              );
             }}
           >
             Copy
@@ -450,22 +456,35 @@ function FeedControls() {
         schedule (Google can take several hours).
       </p>
       <div class="btnrow">
-        <button
-          type="button"
-          class="btn sm"
-          disabled={busy}
-          onClick={() => void run(newFeedLink, 'New link made. The old one has stopped working.')}
-        >
-          New link
-        </button>
-        <button
-          type="button"
+        {url ? (
+          <TapAgain
+            disabled={busy}
+            again="Tap again: the old link stops"
+            onConfirm={() =>
+              void run(newFeedLink, 'New link made. The old one has stopped working.')
+            }
+          >
+            New link
+          </TapAgain>
+        ) : (
+          <TapAgain
+            disabled={busy}
+            again="Tap again: any earlier link stops"
+            onConfirm={() =>
+              void run(newFeedLink, 'New link made. The old one has stopped working.')
+            }
+          >
+            Make a new link
+          </TapAgain>
+        )}
+        <TapAgain
           class="btn sm ghost"
           disabled={busy}
-          onClick={() => void run(turnFeedOff, 'Feed off. Your busy times were deleted.')}
+          again="Tap again to turn off"
+          onConfirm={() => void run(turnFeedOff, 'Feed off. Your busy times were deleted.')}
         >
           Turn off
-        </button>
+        </TapAgain>
       </div>
     </>
   );

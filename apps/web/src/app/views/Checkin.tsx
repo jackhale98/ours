@@ -5,7 +5,17 @@ import { signal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import { checkinLists, ideasList, itemsOf, memoryToRecall } from '../lists';
-import { byKind, createEvent, nameOf, partner, put, type Slot, settings, viewer } from '../model';
+import {
+  byKind,
+  createEvent,
+  mode,
+  nameOf,
+  partner,
+  put,
+  type Slot,
+  settings,
+  viewer,
+} from '../model';
 import { noticeProposal } from '../notices';
 import { withDefaultReminders } from '../reminders';
 import {
@@ -30,8 +40,16 @@ interface Draft {
   idea: string | null;
   /** What to do, typed, when there's no list of ideas to pick from. */
   what?: string;
+  /** Whose draft it is, and when it was last touched. */
+  who?: string;
+  at?: number;
 }
 const DRAFT_KEY = 'ours-checkin-draft';
+/** A note has to fit in a record; the schema allows this much. */
+const MAX_NOTE = 4000;
+/** Ticks left this long belong to another week's check-in. The note is kept. */
+const STALE_MS = 3 * 86_400_000;
+const EMPTY: Draft = { done: [false, false, false, false], note: '', date: null, idea: null };
 function loadDraft(): Draft {
   try {
     const d = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? 'null') as Draft | null;
@@ -39,11 +57,19 @@ function loadDraft(): Draft {
   } catch {
     // ignore
   }
-  return { done: [false, false, false, false], note: '', date: null, idea: null };
+  return EMPTY;
 }
 const draft = signal<Draft>(loadDraft());
+/** The demo's draft isn't yours, and neither is the one of whoever else used the demo here. */
+const whose = () => `${mode.value}:${viewer.value}`;
+function current(): Draft {
+  const d = draft.value;
+  if (d.who && d.who !== whose()) return EMPTY;
+  if (d.at && Date.now() - d.at > STALE_MS) return { ...EMPTY, note: d.note };
+  return d;
+}
 function setDraft(patch: Partial<Draft>) {
-  draft.value = { ...draft.value, ...patch };
+  draft.value = { ...current(), ...patch, who: whose(), at: Date.now() };
   try {
     localStorage.setItem(DRAFT_KEY, JSON.stringify(draft.value));
   } catch {
@@ -52,13 +78,13 @@ function setDraft(patch: Partial<Draft>) {
 }
 
 function toggleStep(i: number) {
-  const done = [...draft.value.done];
+  const done = [...current().done];
   done[i] = !done[i];
   setDraft({ done });
 }
 
 function Step({ i, title, children }: { i: number; title: string; children: ComponentChildren }) {
-  const ok = draft.value.done[i];
+  const ok = current().done[i];
   return (
     <li class={`step${ok ? ' ok' : ''}`}>
       <div class="step-h">
@@ -118,10 +144,11 @@ function WeekList({ days, owner, empty }: { days: Day[]; owner: Slot | 'both'; e
 }
 
 export function CheckinView() {
+  const [error, setError] = useState<string | null>(null);
   const [show, setShow] = useState<'me' | 'partner' | 'both' | null>(null);
   const me = viewer.value;
   const p = partner.value;
-  const d = draft.value;
+  const d = current();
   const t = today.value;
 
   const week = agenda(7);
@@ -169,7 +196,7 @@ export function CheckinView() {
         Ten minutes, side by side, to get on the same page before the week runs you.
       </p>
       {partnerNote?.note && (
-        <section class="picked" aria-label={`Note from ${nameOf(p)}`}>
+        <section class="picked" data-own={p} aria-label={`Note from ${nameOf(p)}`}>
           <p class="eyebrow">
             {nameOf(p)}’s note · {fmtLong(partnerNote.date)}
           </p>
@@ -391,10 +418,16 @@ export function CheckinView() {
           <textarea
             class="txt"
             value={d.note}
+            maxLength={MAX_NOTE}
             onInput={(e) => setDraft({ note: e.currentTarget.value })}
             placeholder="Something you’re looking forward to, worried about, or want help with."
             aria-label={`Note for ${nameOf(p)}`}
           />
+          {d.note.length > MAX_NOTE - 200 && (
+            <p class="small muted" role="status">
+              {MAX_NOTE - d.note.length} characters left.
+            </p>
+          )}
           <p class="lede small">
             {nameOf(p)} sees this when you finish. Encrypted like everything else.
           </p>
@@ -406,21 +439,22 @@ export function CheckinView() {
           class="btn primary"
           disabled={doneCount < 4}
           onClick={() => {
-            put('checkin', {
-              date: t,
-              author: me,
-              steps_done: [...CHECKIN_STEPS],
-              note: d.note.trim() || null,
-            });
-            setDraft({
-              done: [false, false, false, false],
-              note: '',
-              date: null,
-              idea: null,
-              what: '',
-            });
+            const note = d.note.trim().slice(0, MAX_NOTE);
+            try {
+              put('checkin', {
+                date: t,
+                author: me,
+                steps_done: [...CHECKIN_STEPS],
+                note: note || null,
+              });
+            } catch {
+              setError('The check-in couldn’t be saved. Your note is still here: try again.');
+              return;
+            }
+            setError(null);
+            setDraft({ ...EMPTY, what: '' });
             window.scrollTo(0, 0);
-            toast(`Check-in saved. ${nameOf(p)} can see your note.`);
+            toast(note ? `Check-in saved. ${nameOf(p)} can see your note.` : 'Check-in saved.');
           }}
         >
           Finish check-in
@@ -431,6 +465,11 @@ export function CheckinView() {
             : 'All set.'}
         </span>
       </div>
+      {error && (
+        <p class="formerr" role="alert">
+          {error}
+        </p>
+      )}
     </>
   );
 }

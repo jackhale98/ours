@@ -33,14 +33,24 @@ import {
 } from '@ours/core/crypto';
 import { signal } from '@preact/signals';
 import type { Slot } from '../app/model';
-import { put, settings, store, updateSettings } from '../app/model';
+import { clearStore, settings, store, updateSettings } from '../app/model';
 import { HAS_API } from '../config';
-import { ApiError, api, setToken } from './api';
-import { db, kvGet, kvSet, wipe } from './db';
+import { ApiError, api, setToken, whenSignedOut } from './api';
+import {
+  dropKept,
+  empty,
+  erase,
+  type Kept,
+  kvDelete,
+  kvGet,
+  kvSet,
+  stopStorage,
+  withDb,
+} from './db';
 import { feedOn, newFeedLink, setPartnerPresent, startFeeds, stopFeeds } from './feeds';
 import { dropStaged, loadRing, saveRing } from './keystore';
 import {
-  disablePush,
+  flushNotices,
   forgetReminders,
   startNotifications,
   stopNotifications,
@@ -62,6 +72,7 @@ import {
   takeKeys,
 } from './rotation';
 import { needsNewKeys, SyncEngine } from './sync';
+import { onTabMessage, tellTabs } from './tabs';
 
 export interface Session {
   token: string;
@@ -99,7 +110,8 @@ interface MeResponse {
 
 export type AccountState =
   | { status: 'none' } // no account on this device (demo or landing)
-  | { status: 'loading' }
+  /** `failed`: signed in, but the account couldn't be loaded, and there's no copy here to show. */
+  | { status: 'loading'; failed?: boolean }
   | { status: 'needs-profile'; session: Session } // signed in, no space yet
   | { status: 'needs-keys'; session: Session; spaceId: string; slot: Slot } // space exists, keys not on this device
   | { status: 'ready'; session: Session; spaceId: string; slot: Slot; partnerJoined: boolean };
@@ -107,7 +119,11 @@ export type AccountState =
 export const account = signal<AccountState>({ status: HAS_API ? 'loading' : 'none' });
 export const me = signal<MeResponse | null>(null);
 let engine: SyncEngine | null = null;
+/** What the running engine was started with: when the server says otherwise, it starts again. */
+let engineFor = '';
 let ring: KeyRing | null = null;
+/** Set while this window signs out: nothing else starts. */
+let leaving = false;
 
 const PENDING_INVITE = 'ours-pending-invite';
 const COLORS: Record<Slot, string> = { a: '#2b6e8c', b: '#b3486a' };
@@ -211,37 +227,93 @@ const tabInviteId = () => {
 
 /* ---------- start-up ---------- */
 
+/**
+ * This device's last session ended without anyone signing out here: it was
+ * removed from another device, or unused for too long (the server doesn't say
+ * which). The start screen explains it, and what became of unsent changes.
+ */
+export const endedSession = signal<Kept | null>(null);
+
 export async function restore(): Promise<void> {
   if (!HAS_API) {
     account.value = { status: 'none' };
     return;
   }
-  const session = await kvGet<Session>('session').catch(() => undefined);
-  if (!session) {
+  listenToTabs();
+  let session: Session | undefined;
+  try {
+    session = await kvGet<Session>('session');
+  } catch {
+    // Storage is blocked (some private windows): only the demo works here.
     account.value = { status: 'none' };
     return;
   }
+  if (!session) {
+    account.value = { status: 'none' };
+    endedSession.value = (await kvGet<Kept>('kept').catch(() => undefined)) ?? null;
+    // Anything else here was left by a sign-out that didn't finish.
+    if (!endedSession.value) await empty({ ifSignedOut: true }).catch(() => {});
+    return;
+  }
   setToken(session.token);
-  await refresh(session);
+  // Set up here before: show what's on the device now, and ask the server
+  // meanwhile. Not halfway through joining or creating a space: then only
+  // the server knows where things stand.
+  const settled = !(await kvGet('joining')) && !(await kvGet('starting'));
+  const cached = settled ? await kvGet<MeResponse>('me') : undefined;
+  if (cached?.spaces[0]) {
+    ring = await loadRing();
+    if (ring?.spaceKeys(cached.spaces[0].space_id).length) {
+      await inTurn(() => settle(session, cached, false));
+      void refresh(session).catch(() => {});
+      return;
+    }
+  }
+  try {
+    await refresh(session);
+  } catch {
+    account.value = { status: 'loading', failed: true };
+    window.addEventListener('online', () => void retryRestore(), { once: true });
+  }
+}
+
+/** "Try again" when the account couldn't be loaded. */
+export async function retryRestore(): Promise<void> {
+  if (account.value.status !== 'loading') return;
+  account.value = { status: 'loading' };
+  await restore();
+}
+
+let line: Promise<unknown> = Promise.resolve();
+/** One at a time: two of these at once could start two engines. */
+function inTurn<T>(fn: () => Promise<T>): Promise<T> {
+  const next = line.then(fn);
+  line = next.catch(() => {});
+  return next;
 }
 
 /** Works out where this account is in setup and starts sync when ready. */
-async function refresh(session: Session): Promise<void> {
-  let info: MeResponse;
-  let fresh = true;
-  try {
-    info = await api<MeResponse>('/me');
-  } catch (err) {
-    fresh = false;
-    if (err instanceof ApiError && err.status === 401) {
-      await signOut(false);
-      return;
+function refresh(session: Session): Promise<void> {
+  return inTurn(async () => {
+    if (leaving) return;
+    let info: MeResponse;
+    let fresh = true;
+    try {
+      info = await api<MeResponse>('/me');
+    } catch (err) {
+      // Signed out by the server: `endSession` is already on it.
+      if (err instanceof ApiError && err.status === 401) return;
+      // Offline: carry on from what this device knows.
+      fresh = false;
+      const cached = await kvGet<MeResponse>('me');
+      if (!cached) throw err;
+      info = cached;
     }
-    // Offline: carry on from what this device knows.
-    const cached = await kvGet<MeResponse>('me');
-    if (!cached) throw err;
-    info = cached;
-  }
+    if (!leaving) await settle(session, info, fresh);
+  });
+}
+
+async function settle(session: Session, info: MeResponse, fresh: boolean): Promise<void> {
   // A join with this account (ADR 0016) whose answer this device didn't get:
   // the server says whether it happened (review 0007, H1 and M1).
   const joining = fresh ? await kvGet<Joining>('joining') : undefined;
@@ -260,14 +332,16 @@ async function refresh(session: Session): Promise<void> {
     }
   }
   me.value = info;
-  await kvSet('me', info);
+  if (fresh) await kvSet('me', info);
   const space = info.spaces[0];
   if (!space) {
+    pauseEngine();
     account.value = { status: 'needs-profile', session };
     return;
   }
   ring = ring ?? (await loadRing());
   if (!ring || ring.spaceKeys(space.space_id).length === 0) {
+    pauseEngine();
     account.value = { status: 'needs-keys', session, spaceId: space.space_id, slot: space.role };
     return;
   }
@@ -290,8 +364,29 @@ async function refresh(session: Session): Promise<void> {
   rotation.value = (await kvGet<RotationState>(rotationKey(space.space_id))) ?? null;
   phraseStale.value = !!(await kvGet<boolean>('phrase-stale'));
   phraseKept.value = !!(await kvGet<boolean>('phrase-kept'));
-  void acknowledgeKeys(info, space.space_id, floor, active.space);
-  if (joinedNow) await afterJoin(joinedNow);
+  if (fresh) void acknowledgeKeys(info, space.space_id, floor, active.space);
+  if (joinedNow) {
+    await afterJoin(joinedNow);
+    // Into the shared settings once they've synced, then a new phrase and the
+    // safety code. Kept until the code is compared, so a reload doesn't skip
+    // it (review 0007, C3).
+    await kvSet('starting', {
+      kind: 'join',
+      space: joinedNow.space,
+      name: joinedNow.name,
+    } satisfies Starting);
+    await saveSetup({ step: 'recovery', joined: true });
+    await kvSet('joining', null);
+  }
+  const engineNow = JSON.stringify([
+    space.space_id,
+    space.role,
+    floor,
+    kids,
+    active.space,
+    active.personal,
+  ]);
+  if (engineFor !== engineNow) await stopEngine();
   if (!engine) {
     // Anything kept here for another space (this account joined a partner,
     // here or on another device) goes, unsent writes included: the server
@@ -305,8 +400,23 @@ async function refresh(session: Session): Promise<void> {
       spaceId: space.space_id,
       slot: space.role,
       floor,
+      onStaleKeys: () => void refresh(session).catch(() => {}),
+      onSynced: () => {
+        void completeStart(session).catch(() => {});
+        void flushNotices();
+      },
     });
+    engineFor = engineNow;
     await engine.start();
+    // Not needed any more; and an earlier version’s sign-out could leave plans in it.
+    try {
+      localStorage.removeItem('ours-demo-v2');
+    } catch {
+      // Storage blocked: nothing there.
+    }
+    // Unsent changes of an ended session are back in line.
+    await kvDelete('kept');
+    endedSession.value = null;
     const e = engine;
     void startNotifications({
       ring: active.ring,
@@ -330,16 +440,16 @@ async function refresh(session: Session): Promise<void> {
     slot: space.role,
     partnerJoined: space.members.length > 1,
   };
-  if (joinedNow) {
-    // Into the shared settings, then a new phrase and the safety code.
-    await syncNow()?.catch(() => {});
-    joinSettings(joinedNow.name, session.user.id);
-    // Kept until the safety code is compared, so a reload doesn't skip it (C3).
-    await kvSet('joined-flow', true);
-    await kvSet('joining', null);
+  await completeStart(session);
+  // A flow that was under way carries on (`joined-flow`: as kept before this).
+  if (!setup.value) {
+    const kept = await kvGet<Setup>('setup');
+    if (kept) setup.value = kept;
+    else if (await kvGet<boolean>('joined-flow'))
+      await saveSetup({ step: phraseStale.value ? 'recovery' : 'joined', joined: true });
   }
-  if (await kvGet<boolean>('joined-flow')) joinedWithAccount.value = true;
-  setPartnerPresent(space.members.length > 1);
+  if (fresh) setPartnerPresent(space.members.length > 1);
+  void checkBackup();
   void keepStorage();
   // A rotation that was made but didn't finish re-encrypting carries on.
   if (rotation.value?.stage === 'securing') void finishSecuring();
@@ -363,6 +473,105 @@ async function keepStorage(): Promise<void> {
 }
 
 export const syncNow = () => engine?.sync();
+/** Sends the changes the server refused once more. */
+export const retryRefused = () => engine?.retryRefused();
+/** Whether this device has everything the server had, as of the last sync. */
+export const caughtUp = () => engine?.caughtUp() ?? false;
+/** Tries again to store a change this device wouldn't take. */
+export const retrySave = () => engine?.save();
+
+/** Before another engine takes over: what this one was still storing is stored first. */
+async function stopEngine(): Promise<void> {
+  const e = engine;
+  engine = null;
+  if (!e) return;
+  await e.save();
+  e.stop(true);
+}
+
+/** The account has no space, or no keys, on this device: nothing of it stays on screen. */
+function pauseEngine(): void {
+  if (!engine) return;
+  engine.stop();
+  engine = null;
+  stopNotifications();
+  stopFeeds();
+}
+
+/**
+ * Another window of the app signed out, signed in, or changed keys. Signed
+ * out: the device is empty, so this window mustn't write to it again.
+ */
+let listening = false;
+function listenToTabs(): void {
+  if (listening) return;
+  listening = true;
+  onTabMessage((m) => {
+    if (leaving) return;
+    if (m.type === 'signed-out') void leave(m.hash);
+    if (m.type === 'account' && !busy)
+      void inTurn(async () => {
+        const session = await kvGet<Session>('session');
+        if (!session) return;
+        setToken(session.token);
+        await stopEngine();
+        ring = await loadRing();
+        return session;
+      })
+        .then((session) => session && refresh(session))
+        .catch(() => {});
+  });
+}
+
+/* ---------- setup, step by step ---------- */
+
+/**
+ * Where a new member is in setup, kept on this device so a reload carries on
+ * there instead of skipping the recovery phrase or the safety code.
+ */
+export interface Setup {
+  step: 'recovery' | 'invite' | 'joined' | 'passkey';
+  /** Joined a partner's space: the safety code comes next, not an invite. */
+  joined: boolean;
+  /** Opened from the banner to save the phrase, nothing after it. */
+  only?: boolean;
+}
+export const setup = signal<Setup | null>(null);
+
+export async function saveSetup(next: Setup | null): Promise<void> {
+  setup.value = next;
+  await kvSet('setup', next).catch(() => {});
+  if (!next) await kvSet('joined-flow', false).catch(() => {});
+}
+
+/**
+ * No recovery phrase is saved for this account, as far as the server knows:
+ * the phrase it last saw, or its absence, is remembered on the device so the
+ * banner is there offline too. Unknown (never asked, no answer) shows nothing.
+ */
+export const backupMissing = signal(false);
+
+let backupAsked = false;
+async function checkBackup(): Promise<void> {
+  if (backupAsked) return;
+  backupAsked = true;
+  const known = await kvGet<'missing' | 'saved'>('backup').catch(() => undefined);
+  backupMissing.value = known === 'missing';
+  if (known === 'saved') return;
+  // Not known, or missing: it may have been saved on another device since.
+  try {
+    await api('/keys/backup');
+    await setBackup('saved');
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) await setBackup('missing');
+    else backupAsked = false;
+  }
+}
+
+async function setBackup(state: 'missing' | 'saved'): Promise<void> {
+  backupMissing.value = state === 'missing';
+  await kvSet('backup', state).catch(() => {});
+}
 
 /* ---------- sign-in ---------- */
 
@@ -398,7 +607,7 @@ export class SignedInButNotLoaded extends Error {}
 /** What to tell someone whose sign-in link didn't work, by what actually went wrong. */
 export function signInErrorText(err: unknown): string {
   if (err instanceof SignedInButNotLoaded)
-    return 'You’re signed in, but your account didn’t finish loading. Reload the page to carry on.';
+    return 'You’re signed in, but your account didn’t finish loading. Check your connection, then try again.';
   // The server says whether the link was used, expired or not recognised.
   if (err instanceof ApiError && err.code === 'signups_closed' && err.message === err.code)
     return 'New accounts need an invite from your partner right now.';
@@ -492,15 +701,26 @@ async function signedIn(res: EmailSignIn): Promise<{ newUser: boolean }> {
   } catch {
     // Storage blocked: nothing was kept.
   }
+  await begin(session);
+  return { newUser: res.new_user };
+}
+
+/** Starts this device's session. */
+async function begin(session: Session): Promise<void> {
+  // Changes an ended session kept here are for the same person only.
+  const kept = await kvGet<Kept>('kept');
+  if (kept && kept.userId !== session.user.id) await dropKept();
+  endedSession.value = null;
   await kvSet('session', session);
   setToken(session.token);
   try {
     await refresh(session);
   } catch {
-    // Signed in and the session is kept: a reload finishes this.
+    // Signed in and the session is kept: trying again finishes this.
+    account.value = { status: 'loading', failed: true };
     throw new SignedInButNotLoaded();
   }
-  return { newUser: res.new_user };
+  tellTabs({ type: 'account' });
 }
 
 export async function signInWithPasskey(): Promise<void> {
@@ -524,9 +744,8 @@ export async function signInWithPasskey(): Promise<void> {
       body: { challenge_id: opts.challenge_id, response, device_label: deviceLabel() },
     });
     const session: Session = { token: res.token, user: res.user, device_id: res.device_id };
-    await kvSet('session', session);
-    setToken(session.token);
-    await refresh(session);
+    claimKeptInvite(res.user.email);
+    await begin(session);
     if (prf && verified && me.value?.passkey_unlock && account.value.status === 'needs-keys')
       await unlockWith(response.id, prf).catch(() => {
         // Not set up for this passkey: the Welcome back screen offers the rest.
@@ -582,43 +801,195 @@ function deviceLabel(): string {
 
 /**
  * Signs out and removes everything from this device. Without the recovery
- * phrase or another device, private data can't come back, so the UI warns first.
+ * phrase or another device, private data can't come back, so the UI warns
+ * first. Ends with a fresh page, so nothing of the account stays in memory.
  */
 export async function signOut(callServer = true): Promise<void> {
-  // The push subscription belongs to this device's session: drop it first.
-  if (callServer) await disablePush().catch(() => {});
-  else await unsubscribeLocally().catch(() => {});
-  stopNotifications();
-  stopFeeds();
-  setPendingInvite(null);
-  signInLink.value = null;
-  if (callServer) await api('/auth/logout', { body: {} }).catch(() => {});
+  if (leaving) return;
+  leaving = true;
   engine?.stop();
   engine = null;
   ring = null;
+  stopNotifications();
+  stopFeeds();
+  // The device first: it must not wait for the network.
+  await erase();
+  tellTabs({ type: 'signed-out', hash: '' });
+  await atMost(
+    5_000,
+    (async () => {
+      // The push subscription belongs to this device's session.
+      await unsubscribeLocally().catch(() => {});
+      if (!callServer) return;
+      await api('/push/subscription', { method: 'DELETE' }).catch(() => {});
+      await api('/auth/logout', { body: {} }).catch(() => {});
+    })(),
+  );
+  await leave('');
+}
+
+/** Deletes the account and everything only this person can read, then signs out. */
+export async function deleteAccount(): Promise<void> {
+  await api('/me', { method: 'DELETE' });
+  await signOut(false);
+}
+
+/**
+ * The server no longer knows this session. It can't say whether the device
+ * was removed (lost or stolen, say) or only unused for too long, so both are
+ * treated as the first: the keys and everything readable with them go at
+ * once. Changes that were never sent stay, encrypted with the keys that just
+ * went: nobody can read them here, and if the same person signs in again and
+ * gets their keys back, they're sent.
+ */
+async function endSession(): Promise<void> {
+  if (leaving) return;
+  leaving = true;
+  const user = (await kvGet<Session>('session').catch(() => undefined))?.user.id;
+  // A change made in the last moment, on its way to storage.
+  await atMost(1_000, engine?.save() ?? Promise.resolve());
+  engine?.stop();
+  engine = null;
+  ring = null;
+  stopNotifications();
+  stopFeeds();
+  await erase(user);
+  tellTabs({ type: 'signed-out', hash: '#start' });
+  await atMost(2_000, unsubscribeLocally());
+  await leave('#start');
+}
+whenSignedOut(() => void endSession());
+
+/** Forgets the changes kept from an ended session, when the person says so. */
+export async function forgetEnded(): Promise<void> {
+  await dropKept();
+  endedSession.value = null;
+}
+
+const atMost = (ms: number, work: Promise<unknown>) =>
+  Promise.race([work.catch(() => {}), new Promise<void>((done) => setTimeout(done, ms))]);
+
+/** What this device kept outside the database: drafts, invites, how things were folded. */
+function clearLocal(): void {
+  for (const box of ['localStorage', 'sessionStorage'] as const) {
+    try {
+      for (const key of Object.keys(window[box]))
+        if (/^ours[-.]/.test(key) && key !== 'ours-theme') window[box].removeItem(key);
+    } catch {
+      // Storage blocked: nothing was kept.
+    }
+  }
+}
+
+/** Empties this window and opens the app afresh. Never returns: the page reloads. */
+async function leave(hash: string): Promise<void> {
+  leaving = true;
+  stopStorage();
+  engine?.stop();
+  engine = null;
   setToken(null);
-  await wipe();
-  me.value = null;
-  account.value = { status: 'none' };
+  clearStore();
+  clearLocal();
+  history.replaceState(null, '', `${location.pathname}${hash}`);
+  location.reload();
+  await new Promise(() => {});
 }
 
 /* ---------- creating a space ---------- */
+
+/**
+ * A space being created or joined, kept on the device from before the server
+ * is asked until the shared settings have this person's name in them. If the
+ * answer is lost, the same request is sent again with the same keys, and the
+ * server gives the same answer.
+ */
+interface Starting {
+  kind: 'create' | 'join';
+  space: string;
+  name: string;
+  inviteId?: string;
+}
+
+/** The name typed before, when setup is tried again after a lost answer. */
+export const startingName = async () =>
+  (await kvGet<Starting>('starting').catch(() => undefined))?.name ?? '';
 
 /** First person: create the space, the keys and the shared settings. */
 export async function createSpace(name: string): Promise<void> {
   const state = account.value;
   if (state.status !== 'needs-profile') throw new Error('Not ready to create a space');
-  const { id: spaceId } = await api<{ id: string }>('/spaces', { body: {} });
-  const r = new KeyRing(state.session.user.id);
-  r.addPersonalKey({ version: 1, key: generateKey() });
-  r.addSpaceKey(spaceId, { version: 1, key: generateKey() });
-  await saveRing(r);
-  ring = r;
-  await refresh(state.session);
-  // No week_start: weeks start as the region does until one of you picks.
-  put('settings', {
-    members: { a: { name, color: COLORS.a, user_id: state.session.user.id } },
-  });
+  const before = await kvGet<Starting>('starting');
+  if (before && (await landed(state.session, before, name))) return;
+  let starting: Starting;
+  if (before?.kind === 'create' && ring?.spaceKeys(before.space).length) {
+    starting = { ...before, name };
+  } else {
+    starting = {
+      kind: 'create',
+      space: toBase64Url(crypto.getRandomValues(new Uint8Array(16))),
+      name,
+    };
+    const r = new KeyRing(state.session.user.id);
+    r.addPersonalKey({ version: 1, key: generateKey() });
+    r.addSpaceKey(starting.space, { version: 1, key: generateKey() });
+    await saveRing(r);
+    ring = r;
+  }
+  await kvSet('starting', starting);
+  await sendStarting(state.session, () => api('/spaces', { body: { id: starting.space } }));
+}
+
+/** Whether the last try went through after all, though its answer never came. */
+async function landed(session: Session, before: Starting, name: string): Promise<boolean> {
+  await kvSet('starting', { ...before, name });
+  await refresh(session);
+  return account.value.status !== 'needs-profile';
+}
+
+/** Sends the request that makes someone a member, then sets this device up. */
+async function sendStarting(session: Session, send: () => Promise<unknown>): Promise<void> {
+  try {
+    await send();
+  } catch (err) {
+    // A clear "no": forget it, so the next try starts clean. No answer: it
+    // may have happened, so the next try sends the same again.
+    if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 429)
+      await kvSet('starting', null);
+    throw err;
+  }
+  await setBackup('missing');
+  await refresh(session);
+  tellTabs({ type: 'account' });
+}
+
+let completing = false;
+/**
+ * A new member's name goes into the shared settings: at once in a new space,
+ * and only when the partner's settings have arrived in a joined one, so there
+ * are never two sets of settings.
+ */
+async function completeStart(session: Session): Promise<void> {
+  const state = account.value;
+  if (completing || state.status !== 'ready' || !engine) return;
+  completing = true;
+  try {
+    const s = await kvGet<Starting>('starting');
+    if (!s) return;
+    if (s.space !== state.spaceId) {
+      await kvSet('starting', null);
+      return;
+    }
+    if (!setup.value && !(await kvGet<Setup>('setup')))
+      await saveSetup({ step: 'recovery', joined: s.kind === 'join' });
+    if (s.kind === 'join' && !engine.caughtUp()) return;
+    const known = settings.value.members?.[state.slot];
+    if (known?.user_id !== session.user.id || !known.name)
+      joinSettings(state.slot, s.name, session.user.id, s.kind === 'join');
+    await engine.save();
+    await kvSet('starting', null);
+  } finally {
+    completing = false;
+  }
 }
 
 /**
@@ -627,6 +998,7 @@ export async function createSpace(name: string): Promise<void> {
  */
 export async function saveBackup(words: string[], over: KeyRing | null = ring): Promise<void> {
   if (!over) throw new Error('No keys on this device');
+  if (over === ring && phraseBlocked()) throw new Error(FINISH_KEYS);
   const rk = recoveryKeyFromPhrase(words);
   let version = 1;
   try {
@@ -642,6 +1014,7 @@ export async function saveBackup(words: string[], over: KeyRing | null = ring): 
       wrapped: { nonce: toBase64Url(sealed.nonce), ciphertext: toBase64Url(sealed.ciphertext) },
     },
   });
+  await setBackup('saved');
   // A backup over this device's own ring holds every key it uses now.
   if (over === ring) {
     phraseStale.value = false;
@@ -649,14 +1022,30 @@ export async function saveBackup(words: string[], over: KeyRing | null = ring): 
   }
 }
 
-/** Whether these words open this account's current backup (checked before an encrypted export). */
+const FINISH_KEYS =
+  'Finish changing your keys first: the phrase you just saved is the one that holds the new ones.';
+
+/**
+ * A change of keys is under way and its new phrase is (or may be) saved.
+ * Another phrase now would replace the only copy of the new keys.
+ */
+export function phraseBlocked(): boolean {
+  const st = rotation.value;
+  return st?.stage === 'staged' && (st.backup || !!st.tried);
+}
+
+/**
+ * Whether these words open this account's current backup (checked before an
+ * encrypted export). Throws when it couldn't be checked, which says nothing
+ * about the words.
+ */
 export async function isCurrentPhrase(words: (string | null)[]): Promise<boolean> {
   const state = account.value;
   if (state.status !== 'ready') return false;
+  const backup = await api<{ version: number; wrapped: { nonce: string; ciphertext: string } }>(
+    '/keys/backup',
+  );
   try {
-    const backup = await api<{ version: number; wrapped: { nonce: string; ciphertext: string } }>(
-      '/keys/backup',
-    );
     openBackup(recoveryKeyFromPhrase(words), state.session.user.id, backup.version, {
       nonce: fromBase64Url(backup.wrapped.nonce),
       ciphertext: fromBase64Url(backup.wrapped.ciphertext),
@@ -695,48 +1084,49 @@ export async function invitePartner(): Promise<string> {
   return `${new URL('join/', location.href.split('#')[0]).href}#${formatInviteFragment(res.id, created.secret)}`;
 }
 
-/** Partner: open the pending invite, join the space and set up keys. Returns the inviter's name. */
-export async function acceptInvite(name: string): Promise<string | null> {
+/** Partner: open the pending invite, join the space and set up keys. */
+export async function acceptInvite(name: string): Promise<void> {
   const fragment = pendingInvite();
   const state = account.value;
   if (!fragment || state.status !== 'needs-profile') throw new Error('No invite to accept');
   const { inviteId, secret } = parseInviteFragment(fragment);
-  const inv = await api<{ space_id: string; wrapped: { nonce: string; ciphertext: string } }>(
-    `/invites/${inviteId}`,
-  );
-  const payload = openPartnerInvite(secret, inv.space_id, {
-    nonce: fromBase64Url(inv.wrapped.nonce),
-    ciphertext: fromBase64Url(inv.wrapped.ciphertext),
+  const before = await kvGet<Starting>('starting');
+  if (before && (await landed(state.session, before, name))) return;
+  let starting: Starting;
+  if (before?.inviteId === inviteId && ring?.spaceKeys(before.space).length) {
+    // Sent before, and the answer was lost: the invite may be used up, but
+    // its keys are here, and accepting it again gives the same answer.
+    starting = { ...before, name };
+  } else {
+    const inv = await api<{ space_id: string; wrapped: { nonce: string; ciphertext: string } }>(
+      `/invites/${inviteId}`,
+    );
+    const payload = openPartnerInvite(secret, inv.space_id, {
+      nonce: fromBase64Url(inv.wrapped.nonce),
+      ciphertext: fromBase64Url(inv.wrapped.ciphertext),
+    });
+    const r = new KeyRing(state.session.user.id);
+    r.addPersonalKey({ version: 1, key: generateKey() });
+    for (const k of payload.keys) r.addSpaceKey(payload.space_id, k);
+    await saveRing(r);
+    ring = r;
+    starting = { kind: 'join', space: payload.space_id, name, inviteId };
+  }
+  await kvSet('starting', starting);
+  await sendStarting(state.session, async () => {
+    await api(`/invites/${inviteId}/accept`, { body: {} });
+    setPendingInvite(null);
   });
-  await api(`/invites/${inviteId}/accept`, { body: {} });
-  const r = new KeyRing(state.session.user.id);
-  r.addPersonalKey({ version: 1, key: generateKey() });
-  for (const k of payload.keys) r.addSpaceKey(payload.space_id, k);
-  await saveRing(r);
-  ring = r;
-  setPendingInvite(null);
-  await refresh(state.session);
-  await syncNow();
-  joinSettings(name, state.session.user.id);
-  return payload.inviter_name ?? null;
 }
 
-/** Adds the joiner to the shared settings (merged field-wise with the partner's). */
-function joinSettings(name: string, userId: string): void {
-  const members = settings.value.members ?? {};
-  const settingsEntry = store.value.entries.find(
-    (e) => e.rec.kind === 'settings' && e.scope === 'space',
-  );
-  put(
-    'settings',
-    {
-      ...settings.value,
-      members: { ...members, b: { name, color: COLORS.b, user_id: userId } },
-      // Joining doesn't agree to anything a former partner had agreed to (N5).
-      feed_share_busy: { ...settings.value.feed_share_busy, b: false },
-    },
-    settingsEntry ? { id: settingsEntry.id } : {},
-  );
+/** Adds a new member to the shared settings (merged field-wise with the partner's). */
+function joinSettings(slot: Slot, name: string, userId: string, joined: boolean): void {
+  updateSettings({
+    members: { ...settings.value.members, [slot]: { name, color: COLORS[slot], user_id: userId } },
+    // Joining doesn't agree to anything a former partner had agreed to (N5).
+    // No week_start: weeks start as the region does until one of you picks.
+    ...(joined ? { feed_share_busy: { ...settings.value.feed_share_busy, [slot]: false } } : {}),
+  });
 }
 
 /** New device: restore keys from the recovery phrase. */
@@ -752,7 +1142,9 @@ export async function restoreFromPhrase(words: string[]): Promise<void> {
   });
   await saveRing(r);
   ring = r;
+  await setBackup('saved');
   await refresh(state.session);
+  tellTabs({ type: 'account' });
 }
 
 /** Existing device: make a link that hands this device's keys to a new one. */
@@ -786,6 +1178,7 @@ export async function acceptDeviceLink(fragment: string): Promise<void> {
   ring = r;
   setPendingInvite(null);
   await refresh(state.session);
+  tellTabs({ type: 'account' });
 }
 
 /* ---------- key rotation (ADR 0013, review 0005) ---------- */
@@ -858,9 +1251,9 @@ export function newKeysFrom(): 'partner' | 'my-device' | null {
 
 /** Restarts sync with the current ring, re-reading everything this device has stored. */
 async function restartSync(session: Session): Promise<void> {
-  engine?.stop(true);
-  engine = null;
+  await stopEngine();
   await refresh(session);
+  tellTabs({ type: 'account' });
 }
 
 const newestOf = (
@@ -900,10 +1293,7 @@ async function settleStaged(
   if (staged && action === 'commit') {
     await commitStaged(staged, spaceId, st, space?.rotated_rev ?? 0);
     // The engine running now seals under the old keys: start a new one (N2).
-    if (engine) {
-      engine.stop(true);
-      engine = null;
-    }
+    await stopEngine();
     return;
   }
   // Dropped only on a fresh answer: another rotation won, or the new backup
@@ -1266,18 +1656,6 @@ async function ownSpaceRecords(): Promise<{ ids: string[]; made: number; unreada
   return { ids: [...new Set([...ids, ...readable])], made, unreadable };
 }
 
-/**
- * Set after joining with this account: the start flow asks for a new
- * recovery phrase (unless it's saved), then the safety code.
- */
-export const joinedWithAccount = signal(false);
-
-/** The joined flow is done (safety code seen). */
-export async function finishJoinedFlow(): Promise<void> {
-  joinedWithAccount.value = false;
-  await kvSet('joined-flow', false);
-}
-
 /** A join with this account in progress, kept on the device until it's settled. */
 interface Joining {
   /** The space joined. */
@@ -1410,30 +1788,26 @@ export async function joinWithThisAccount(offer: JoinOffer): Promise<void> {
   setPendingInvite(null);
   joinInsteadOffer.value = null;
   // Settled like any start would: this device moves to the new space.
-  engine?.stop();
-  engine = null;
-  stopNotifications();
-  stopFeeds();
+  pauseEngine();
   await refresh(state.session);
+  tellTabs({ type: 'account' });
 }
 
 /** Drops synced and unsent records of any space but this one from this device. */
 async function dropOtherSpaces(spaceId: string): Promise<void> {
-  const d = await db();
-  const tx = d.transaction(['envelopes', 'outbox'], 'readwrite');
-  for await (const c of tx.objectStore('envelopes'))
-    if (c.value.space_id !== spaceId) await c.delete();
-  for await (const c of tx.objectStore('outbox'))
-    if (c.value.envelope.space_id !== spaceId) await c.delete();
-  await tx.done;
+  await withDb(async (d) => {
+    const tx = d.transaction(['envelopes', 'outbox'], 'readwrite');
+    for await (const c of tx.objectStore('envelopes'))
+      if (c.value.space_id !== spaceId) await c.delete();
+    for await (const c of tx.objectStore('outbox'))
+      if (c.value.envelope.space_id !== spaceId) await c.delete();
+    await tx.done;
+  });
 }
 
 /** This device after a join with this account: the old space's keys and stale bits go. */
 async function afterJoin(j: Joining): Promise<void> {
-  engine?.stop();
-  engine = null;
-  stopNotifications();
-  stopFeeds();
+  pauseEngine();
   if (ring) {
     ring.removeSpace(j.old);
     await saveRing(ring);
@@ -1681,6 +2055,7 @@ async function unlockWith(passkeyId: string, prf: Uint8Array): Promise<void> {
   await saveRing(r);
   ring = r;
   await refresh(state.session);
+  tellTabs({ type: 'account' });
 }
 
 /** Welcome back: unlock this device's keys with a passkey instead of a link or the phrase. */
