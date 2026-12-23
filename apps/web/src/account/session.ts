@@ -15,18 +15,14 @@ import {
   formatInviteFragment,
   fromBase64Url,
   generateKey,
-  generateRecoveryPhrase,
   KeyRing,
   keyId,
-  openBackup,
   openDeviceInvite,
   openPartnerInvite,
   openRekeyInvite,
   openUnlock,
   parseInviteFragment,
-  recoveryKeyFromPhrase,
   safetyCode,
-  sealBackup,
   sealUnlock,
   toBase64Url,
   UNLOCK_SALT,
@@ -992,6 +988,9 @@ async function completeStart(session: Session): Promise<void> {
   }
 }
 
+/** The recovery phrase's word list is big, and opening the app doesn't need it. */
+const phraseCode = () => import('@ours/core/crypto/recovery');
+
 /**
  * Seals a key ring (this device's, unless given) with the recovery phrase and
  * stores it as the next backup version.
@@ -999,6 +998,7 @@ async function completeStart(session: Session): Promise<void> {
 export async function saveBackup(words: string[], over: KeyRing | null = ring): Promise<void> {
   if (!over) throw new Error('No keys on this device');
   if (over === ring && phraseBlocked()) throw new Error(FINISH_KEYS);
+  const { recoveryKeyFromPhrase, sealBackup } = await phraseCode();
   const rk = recoveryKeyFromPhrase(words);
   let version = 1;
   try {
@@ -1042,6 +1042,7 @@ export function phraseBlocked(): boolean {
 export async function isCurrentPhrase(words: (string | null)[]): Promise<boolean> {
   const state = account.value;
   if (state.status !== 'ready') return false;
+  const { openBackup, recoveryKeyFromPhrase } = await phraseCode();
   const backup = await api<{ version: number; wrapped: { nonce: string; ciphertext: string } }>(
     '/keys/backup',
   );
@@ -1133,6 +1134,7 @@ function joinSettings(slot: Slot, name: string, userId: string, joined: boolean)
 export async function restoreFromPhrase(words: string[]): Promise<void> {
   const state = account.value;
   if (state.status !== 'needs-keys') throw new Error('Not needed');
+  const { openBackup, recoveryKeyFromPhrase } = await phraseCode();
   const backup = await api<{ version: number; wrapped: { nonce: string; ciphertext: string } }>(
     '/keys/backup',
   );
@@ -1420,8 +1422,10 @@ export async function prepareRotation(): Promise<string[]> {
         personal: info.user.personal_kids ?? [],
       })
     : null;
-  if (!held || held.space !== 'ok' || held.personal !== 'ok' || floor.space !== spaceFrom)
+  if (held?.space !== 'ok' || held.personal !== 'ok' || floor.space !== spaceFrom)
     throw new Error('This device needs the current keys before it can make new ones.');
+  // Loaded first: once new keys are staged, there must be a phrase for them.
+  const { generateRecoveryPhrase } = await phraseCode();
   const staged = new KeyRing(state.session.user.id);
   staged.addSpaceKey(state.spaceId, { version: spaceFrom + 1, key: generateKey() });
   staged.addPersonalKey({ version: personalFrom + 1, key: generateKey() });

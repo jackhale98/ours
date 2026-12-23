@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /** Settings → Your data: export (readable, encrypted, calendar) and import. */
-import { normalizePhrase } from '@ours/core/crypto';
+import { normalizePhrase } from '@ours/core/crypto/recovery';
 import { useRef, useState } from 'preact/hooks';
 import { ApiError } from '../../account/api';
 import { isCurrentPhrase } from '../../account/session';

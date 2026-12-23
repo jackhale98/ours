@@ -7,6 +7,8 @@
   "sideEffects": false,
   "exports": {
     "./crypto": "./src/crypto/index.ts",
+    "./crypto/export": "./src/crypto/export.ts",
+    "./crypto/recovery": "./src/crypto/recovery.ts",
     "./schema": "./src/schema/index.ts",
     "./sync": "./src/sync/index.ts",
     "./time": "./src/time/index.ts",

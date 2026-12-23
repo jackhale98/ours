@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { generateRecoveryPhrase } from '@ours/core/crypto';
+import { generateRecoveryPhrase } from '@ours/core/crypto/recovery';
 import { parseIcs } from '@ours/core/ics';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
