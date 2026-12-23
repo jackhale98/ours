@@ -245,9 +245,19 @@ push.post('/notify', async (c) => {
               ORDER BY created_at DESC LIMIT -1 OFFSET ?3)`,
         ).bind(t.user_id, uid, MAX_DEFERRED_PER_TARGET - 1),
         c.env.DB.prepare(
-          `INSERT INTO reminders (id, space_id, target_user_id, sender_user_id, kind, scope, fire_at, key_version, payload, created_at)
-           VALUES (?, ?, ?, ?, 'deferred', 'space', ?, ?, ?, ?)`,
-        ).bind(newId(), input.space_id, t.user_id, uid, until, input.key_version, payload, now),
+          `INSERT INTO reminders (id, space_id, target_user_id, sender_user_id, kind, scope, fire_at, key_version, payload, created_at, expires_at)
+           VALUES (?, ?, ?, ?, 'deferred', 'space', ?, ?, ?, ?, ?)`,
+        ).bind(
+          newId(),
+          input.space_id,
+          t.user_id,
+          uid,
+          until,
+          input.key_version,
+          payload,
+          now,
+          now + ttl * 1000,
+        ),
       ]);
     } catch (err) {
       if (isQuotaAbort(err)) throw keysChanged();
@@ -272,7 +282,12 @@ push.post('/notify', async (c) => {
   return c.json({ queued: sendNow.length, deferred });
 });
 
-/** Replace my upcoming reminders in a space. An empty list clears them. */
+/**
+ * Replace my upcoming reminders in a space. An empty list clears them. Ones
+ * already due stay until the cron has sent them: devices leave them out of
+ * the new list, so replacing them would lose them. (Only the latest few, so
+ * repeated uploads can't pile up a backlog.)
+ */
 push.put('/reminders', async (c) => {
   const uid = c.var.user.id;
   const input = await body(
@@ -306,8 +321,13 @@ push.put('/reminders', async (c) => {
     await c.env.DB.batch([
       ...versions.map((k) => keyGuard(c.env, 'user', uid, k)),
       c.env.DB.prepare(
-        "DELETE FROM reminders WHERE target_user_id = ? AND space_id = ? AND kind = 'reminder'",
-      ).bind(uid, input.space_id),
+        `DELETE FROM reminders
+          WHERE target_user_id = ?1 AND space_id = ?2 AND kind = 'reminder'
+            AND (fire_at > ?3 OR id NOT IN (
+              SELECT id FROM reminders
+               WHERE target_user_id = ?1 AND space_id = ?2 AND kind = 'reminder' AND fire_at <= ?3
+               ORDER BY fire_at DESC LIMIT ?4))`,
+      ).bind(uid, input.space_id, now, MAX_REMINDERS),
       ...future.map((item) =>
         c.env.DB.prepare(
           `INSERT INTO reminders (id, space_id, target_user_id, sender_user_id, kind, scope, fire_at, key_version, payload, created_at)

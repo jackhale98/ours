@@ -12,6 +12,13 @@ export const RecordId = v.pipe(
   v.string(),
   v.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
 );
+/**
+ * Longest ciphertext text a push may carry for one record: no more than a
+ * whole push body. Deliberately far above MAX_CIPHERTEXT_BYTES: a record over
+ * that is rejected on its own (`too_large`) by the server, so it can't make
+ * the whole push invalid and block every other record behind it.
+ */
+export const MAX_CIPHERTEXT_INPUT_CHARS = 1024 * 1024;
 const B64 = v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]*$/));
 export const Nonce = v.pipe(B64, v.length(32)); // 24 bytes
 export const Ciphertext = v.pipe(
@@ -19,6 +26,7 @@ export const Ciphertext = v.pipe(
   v.minLength(4),
   v.maxLength(Math.ceil((MAX_CIPHERTEXT_BYTES * 4) / 3)),
 );
+const CiphertextInput = v.pipe(B64, v.minLength(4), v.maxLength(MAX_CIPHERTEXT_INPUT_CHARS));
 const PositiveInt = v.pipe(v.number(), v.integer(), v.minValue(1));
 const NonNegativeInt = v.pipe(v.number(), v.integer(), v.minValue(0));
 
@@ -33,7 +41,8 @@ export const EnvelopeInput = v.pipe(
     owner_user_id: v.nullable(Id),
     key_version: PositiveInt,
     nonce: Nonce,
-    ciphertext: Ciphertext,
+    /** Over MAX_CIPHERTEXT_BYTES, the server rejects this record alone. */
+    ciphertext: CiphertextInput,
     deleted: v.boolean(),
   }),
   v.check(

@@ -238,12 +238,26 @@ invites.post('/:id/accept', async (c) => {
     }),
   );
   const idHash = await hashToken(inviteId(c.req.param('id')));
+  // This account already joined with this invite and is still in the space:
+  // the first answer was lost, so give it again.
+  const joined = () =>
+    c.env.DB.prepare(
+      `SELECT i.space_id, m.role FROM invites i
+         JOIN memberships m ON m.space_id = i.space_id AND m.user_id = ?1
+        WHERE i.id = ?2 AND i.claimed_by = ?1 AND i.kind = 'partner' AND i.used_at IS NOT NULL`,
+    )
+      .bind(uid, idHash)
+      .first<{ space_id: string; role: 'a' | 'b' }>();
   const row = await c.env.DB.prepare(
     'SELECT kind, space_id FROM invites WHERE id = ? AND claimed_by = ? AND used_at IS NULL AND expires_at > ?',
   )
     .bind(idHash, uid, Date.now())
     .first<{ kind: 'partner' | 'device' | 'rekey'; space_id: string | null }>();
-  if (!row) throw new HttpError(404, 'not_found');
+  if (!row) {
+    const done = await joined();
+    if (done) return c.json({ ok: true, ...done });
+    throw new HttpError(404, 'not_found');
+  }
   const now = Date.now();
   // The invite is consumed (and its key blob erased) only if the join itself
   // succeeded: a full space or a capped joiner leaves the invite intact.
@@ -276,11 +290,16 @@ invites.post('/:id/accept', async (c) => {
       );
   }
   if (row.kind === 'partner' && row.space_id) {
-    // Space not full, and the joiner under their own space cap, checked atomically.
+    // Space not full, and the joiner under their own space cap, checked
+    // atomically. They take whichever role is free: the first member may have
+    // left, and two people with one role would look like the same person.
     statements.unshift(
       c.env.DB.prepare(
         `INSERT INTO memberships (space_id, user_id, role, joined_at)
-         SELECT ?1, ?2, 'b', ?3
+         SELECT ?1, ?2,
+                CASE WHEN EXISTS (SELECT 1 FROM memberships WHERE space_id = ?1 AND role = 'a')
+                     THEN 'b' ELSE 'a' END,
+                ?3
           WHERE (SELECT COUNT(*) FROM memberships WHERE space_id = ?1) < 2
             AND (SELECT COUNT(*) FROM memberships WHERE user_id = ?2) < ?4`,
       ).bind(row.space_id, uid, now, num(c.env.MAX_SPACES_PER_USER, 3)),
@@ -322,6 +341,9 @@ invites.post('/:id/accept', async (c) => {
   try {
     results = await c.env.DB.batch(statements);
   } catch (err) {
+    // The same request, sent twice at once: the other one joined.
+    const done = await joined();
+    if (done) return c.json({ ok: true, ...done });
     if (isQuotaAbort(err))
       throw new HttpError(
         409,
@@ -332,13 +354,17 @@ invites.post('/:id/accept', async (c) => {
   }
   const insert = leave ? results[1] : results[0];
   if (row.kind === 'partner' && !insert?.meta.changes) {
+    // Not added again if the same request, sent twice at once, already did it.
+    const done = await joined();
+    if (done) return c.json({ ok: true, ...done });
     throw new HttpError(
       409,
       'cannot_join',
       'This space is full, or you’re already in the most spaces allowed.',
     );
   }
-  return c.json({ ok: true, space_id: row.space_id, role: row.kind === 'partner' ? 'b' : null });
+  if (row.kind !== 'partner') return c.json({ ok: true, space_id: row.space_id, role: null });
+  return c.json({ ok: true, space_id: row.space_id, role: (await joined())?.role ?? null });
 });
 
 /**

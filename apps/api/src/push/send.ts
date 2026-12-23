@@ -181,9 +181,13 @@ function b64(text: string): Uint8Array {
   return Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
 }
 
+/** The most a clock change moves local time, with room to spare. */
+const MAX_CLOCK_CHANGE_MS = 3 * 3_600_000;
+
 /**
  * If `now` falls in the user's quiet hours, the instant they end; else null.
  * Quiet hours are minutes after local midnight in `tz`, and may wrap midnight.
+ * They end by the clock on the wall, also on nights when it changes.
  */
 export function quietUntil(
   now: number,
@@ -191,26 +195,39 @@ export function quietUntil(
 ): number | null {
   const { start, end, tz } = quiet;
   if (start === null || end === null || !tz || start === end) return null;
-  let minutes: number;
+  let format: Intl.DateTimeFormat;
   try {
-    const parts = new Intl.DateTimeFormat('en-GB', {
+    format = new Intl.DateTimeFormat('en-GB', {
       timeZone: tz,
       hour: '2-digit',
       minute: '2-digit',
       hourCycle: 'h23',
-    }).formatToParts(new Date(now));
-    const h = Number(parts.find((p) => p.type === 'hour')?.value);
-    const m = Number(parts.find((p) => p.type === 'minute')?.value);
-    minutes = h * 60 + m;
+    });
   } catch {
     return null;
   }
-  const inside =
+  const minutesAt = (t: number) => {
+    const parts = format.formatToParts(new Date(t));
+    const h = Number(parts.find((p) => p.type === 'hour')?.value);
+    const m = Number(parts.find((p) => p.type === 'minute')?.value);
+    return h * 60 + m;
+  };
+  const inside = (minutes: number) =>
     start < end ? minutes >= start && minutes < end : minutes >= start || minutes < end;
-  if (!inside) return null;
-  const wait = (end - minutes + 1440) % 1440;
+  const minutes = minutesAt(now);
+  if (!inside(minutes)) return null;
   // Round down to the start of the current minute, then add the wait.
-  return now - (now % 60_000) + wait * 60_000;
+  const from = now - (now % 60_000);
+  const guess = from + ((end - minutes + 1440) % 1440) * 60_000;
+  if (minutesAt(guess) === end) return guess;
+  // The clocks change before then, so that's early or late by the change
+  // (an hour, nearly always): find the first minute around it that's outside
+  // quiet hours, which also covers an end time the change skips.
+  for (let t = Math.max(from, guess - MAX_CLOCK_CHANGE_MS); t <= guess + MAX_CLOCK_CHANGE_MS; ) {
+    if (!inside(minutesAt(t))) return t;
+    t += 60_000;
+  }
+  return guess;
 }
 
 /** Rows per user per run, so one person's backlog can't hold up everyone else's. */
@@ -232,6 +249,8 @@ const CLAIM_MS = 5 * 60_000;
 const MAX_ATTEMPTS = 3;
 /** Later than this, a reminder is no use: dropped unsent. */
 const TOO_LATE_MS = 3_600_000;
+/** How long a partner notification stays worth delivering when the sender didn't say (as in /push/notify). */
+const DEFERRED_TTL_MS = 86_400_000;
 
 /**
  * Cron: sends due reminders and notifications held for quiet hours.
@@ -243,11 +262,18 @@ export async function sendDue(env: Env, now = Date.now()): Promise<number> {
   const rowsPerRun = num(env.PUSH_ROWS_PER_RUN, ROWS_PER_RUN);
   const requestsPerRun = num(env.PUSH_REQUESTS_PER_RUN, REQUESTS_PER_RUN);
   const started = Date.now();
-  await env.DB.prepare('DELETE FROM reminders WHERE fire_at < ? OR attempts >= ?')
-    .bind(now - TOO_LATE_MS, MAX_ATTEMPTS)
+  // A held notification is good until it expires, not for an hour after quiet
+  // hours end: the same as if it had been sent straight away.
+  await env.DB.prepare(
+    `DELETE FROM reminders WHERE attempts >= ?1
+        OR (kind = 'reminder' AND fire_at < ?2)
+        OR (kind = 'deferred' AND COALESCE(expires_at, created_at + ?3) <= ?4)`,
+  )
+    .bind(MAX_ATTEMPTS, now - TOO_LATE_MS, DEFERRED_TTL_MS, now)
     .run();
   const due = await env.DB.prepare(
-    `SELECT id, space_id, target_user_id, key_version, scope, payload FROM (
+    `SELECT id, space_id, target_user_id, kind, key_version, scope, payload,
+            COALESCE(expires_at, created_at + ?5) AS expires_at FROM (
        SELECT r.*, ROW_NUMBER() OVER (PARTITION BY target_user_id ORDER BY fire_at) AS n
          FROM reminders r
         WHERE fire_at <= ?1 AND (claimed_at IS NULL OR claimed_at < ?2)
@@ -256,14 +282,16 @@ export async function sendDue(env: Env, now = Date.now()): Promise<number> {
      ORDER BY n, fire_at
      LIMIT ?4`,
   )
-    .bind(now, now - CLAIM_MS, PER_USER_PER_RUN, rowsPerRun)
+    .bind(now, now - CLAIM_MS, PER_USER_PER_RUN, rowsPerRun, DEFERRED_TTL_MS)
     .all<{
       id: string;
       space_id: string;
       target_user_id: string;
+      kind: 'reminder' | 'deferred';
       key_version: number;
       scope: 'space' | 'user';
       payload: ArrayBuffer;
+      expires_at: number;
     }>();
   if (!due.results.length) return 0;
   // Claim first, so an overlapping run cannot send the same one twice.
@@ -302,7 +330,14 @@ export async function sendDue(env: Env, now = Date.now()): Promise<number> {
         scope: r.scope,
         payload: bytesOf(r.payload),
       },
-      { ttlSeconds: 3600, urgency: 'high', budget: requestsPerRun - requests },
+      {
+        // A reminder is for now. A held notification goes out like any other
+        // from the partner, for as long as it has left.
+        ...(r.kind === 'reminder'
+          ? { ttlSeconds: 3600, urgency: 'high' as const }
+          : { ttlSeconds: (r.expires_at - now) / 1000, urgency: 'normal' as const }),
+        budget: requestsPerRun - requests,
+      },
       now,
     );
     requests += result.requests;

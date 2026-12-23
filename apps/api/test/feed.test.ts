@@ -266,6 +266,28 @@ describe('calendar link relay', () => {
     expect(anon.status).toBe(401);
   });
 
+  it('says it couldn’t reach a calendar whose download breaks off', async () => {
+    const u = await signIn(uniqueEmail());
+    vi.stubGlobal('fetch', async () => {
+      let sent = false;
+      return new Response(
+        new ReadableStream({
+          pull(ctl) {
+            if (sent) ctl.error(new Error('connection reset'));
+            else ctl.enqueue(new TextEncoder().encode('BEGIN:VCALENDAR\r\n'));
+            sent = true;
+          },
+        }),
+      );
+    });
+    const res = await call('/calendars/fetch', {
+      token: u.token,
+      body: { url: 'https://cal.example.org/slow.ics' },
+    });
+    expect(res.status).toBe(502);
+    expect(res.json.error).toBe('unreachable');
+  });
+
   it('refuses calendars over the size cap', async () => {
     const u = await signIn(uniqueEmail());
     vi.stubGlobal(

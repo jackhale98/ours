@@ -15,6 +15,43 @@ describe('spaces', () => {
     const me = await call('/me', { token: s.token });
     expect(me.json.spaces[0].role).toBe('a');
   });
+
+  it('a repeat with the same id returns the same space, even at the cap', async () => {
+    const s = await signIn(uniqueEmail());
+    const id = randomB64(16);
+    const make = (token: string, body: unknown = { id }) => call('/spaces', { token, body });
+    const first = await make(s.token);
+    expect(first.status).toBe(201);
+    expect(first.json).toEqual({ id, role: 'a' });
+    // The answer was lost: sent again, also twice at once.
+    for (const again of await Promise.all([make(s.token), make(s.token)])) {
+      expect(again.status).toBe(200);
+      expect(again.json).toEqual({ id, role: 'a' });
+    }
+    await make(s.token, {});
+    await make(s.token, {});
+    expect((await make(s.token, {})).status).toBe(409);
+    expect((await make(s.token)).json).toEqual({ id, role: 'a' });
+    const spaces = (await call('/me', { token: s.token })).json.spaces;
+    expect(spaces).toHaveLength(3);
+    // Someone else's id is refused, and nothing about it is said or changed.
+    const eve = await signIn(uniqueEmail());
+    const taken = await make(eve.token);
+    expect(taken.status).toBe(409);
+    expect(taken.json.error).toBe('id_unavailable');
+    expect((await call('/me', { token: eve.token })).json.spaces).toEqual([]);
+    expect((await make(eve.token, { id: 'short' })).status).toBe(422);
+  });
+
+  it('two identical requests at once make one space', async () => {
+    const s = await signIn(uniqueEmail());
+    const id = randomB64(16);
+    const all = await Promise.all(
+      [1, 2, 3].map(() => call('/spaces', { token: s.token, body: { id } })),
+    );
+    expect(all.map((r) => r.json)).toEqual([1, 2, 3].map(() => ({ id, role: 'a' })));
+    expect((await call('/me', { token: s.token })).json.spaces).toHaveLength(1);
+  });
 });
 
 describe('partner invites', () => {
@@ -61,9 +98,13 @@ describe('partner invites', () => {
     expect((await call(`/invites/${inv}/accept`, { token: alex.token, body: {} })).json.role).toBe(
       'b',
     );
-    expect((await call(`/invites/${inv}/accept`, { token: alex.token, body: {} })).status).toBe(
-      404,
-    );
+    // The answer may have been lost: the same account hears it again.
+    const again = await call(`/invites/${inv}/accept`, { token: alex.token, body: {} });
+    expect(again.status).toBe(200);
+    expect(again.json).toEqual({ ok: true, space_id: space, role: 'b' });
+    // Nobody else does, and the keys can't be fetched again.
+    const eve = await signIn(uniqueEmail());
+    expect((await call(`/invites/${inv}/accept`, { token: eve.token, body: {} })).status).toBe(404);
     expect((await call(`/invites/${inv}`, { token: alex.token })).status).toBe(404);
     const row = await env.DB.prepare(
       'SELECT length(wrapped) AS n, id FROM invites WHERE space_id = ?',
@@ -72,6 +113,53 @@ describe('partner invites', () => {
       .first<{ n: number; id: string }>();
     expect(row?.n).toBe(0);
     expect(row?.id).not.toBe(inv); // stored hashed
+  });
+
+  it('accepting twice at once joins once, and not again after leaving', async () => {
+    const sam = await signIn(uniqueEmail());
+    const alex = await signIn(uniqueEmail());
+    const space = (await call('/spaces', { token: sam.token, body: {} })).json.id;
+    const inv = (
+      await call('/invites', {
+        token: sam.token,
+        body: { kind: 'partner', space_id: space, wrapped: wrapped() },
+      })
+    ).json.id;
+    await call(`/invites/${inv}`, { token: alex.token });
+    const accept = () => call(`/invites/${inv}/accept`, { token: alex.token, body: {} });
+    for (const r of await Promise.all([accept(), accept(), accept()]))
+      expect(r.json).toEqual({ ok: true, space_id: space, role: 'b' });
+    await call(`/spaces/${space}/membership`, { token: alex.token, method: 'DELETE' });
+    expect((await accept()).status).toBe(404);
+    expect((await call('/me', { token: alex.token })).json.spaces).toEqual([]);
+  });
+
+  it('whoever joins takes the free role, whichever that is', async () => {
+    const join = async (inviter: string, spaceId: string) => {
+      const joiner = await signIn(uniqueEmail());
+      const inv = await call('/invites', {
+        token: inviter,
+        body: { kind: 'partner', space_id: spaceId, wrapped: wrapped() },
+      });
+      await call(`/invites/${inv.json.id}`, { token: joiner.token });
+      const res = await call(`/invites/${inv.json.id}/accept`, { token: joiner.token, body: {} });
+      return { ...joiner, role: res.json.role };
+    };
+    const roles = async (token: string) =>
+      (await call('/me', { token })).json.spaces[0].members
+        .map((m: { role: string }) => m.role)
+        .sort();
+    // The person who made the space deletes their account; the one left invites again.
+    const { sam, alex, spaceId } = await couple();
+    await call('/me', { token: sam.token, method: 'DELETE' });
+    const pat = await join(alex.token, spaceId);
+    expect(pat.role).toBe('a');
+    expect(await roles(alex.token)).toEqual(['a', 'b']);
+    // And the other way round.
+    await call(`/spaces/${spaceId}/membership`, { token: alex.token, method: 'DELETE' });
+    const kim = await join(pat.token, spaceId);
+    expect(kim.role).toBe('b');
+    expect(await roles(pat.token)).toEqual(['a', 'b']);
   });
 
   it('expires', async () => {

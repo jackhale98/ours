@@ -52,11 +52,17 @@ export async function deleteAccount(env: Env, uid: string, email: string): Promi
 
 /** Per run, so a large backlog spreads over several days within Workers limits. */
 const BATCH = 25;
+/** This many warnings failing in a row means the email service is down or refusing: stop for today. */
+const MAX_FAILED_SENDS = 3;
 
 /**
  * Daily: warns accounts inactive for INACTIVE_WARN_DAYS (default 365) and
  * deletes those still inactive INACTIVE_GRACE_DAYS (default 30) after the
  * warning. Signing in at any point clears the warning.
+ *
+ * Only an email the service accepted counts as a warning: nobody is deleted
+ * without one. The rest are tried again the next day, picked at random so a
+ * few addresses that always fail can't hold up everyone else.
  */
 export async function inactiveAccounts(
   env: Env,
@@ -72,13 +78,16 @@ export async function inactiveAccounts(
   const toWarn = await env.DB.prepare(
     `SELECT id, email FROM users
       WHERE inactive_warned_at IS NULL AND COALESCE(last_active, created_at) < ?
-      LIMIT ?`,
+      ORDER BY RANDOM() LIMIT ?`,
   )
     .bind(now - warnAfter, BATCH)
     .all<{ id: string; email: string }>();
   const app = env.APP_URL ?? '';
+  let warned = 0;
+  let failed = 0;
   for (const u of toWarn.results) {
-    await sendEmail(env, {
+    if (failed >= MAX_FAILED_SENDS) break;
+    const sent = await sendEmail(env, {
       to: u.email,
       subject: 'Your Ours account will be deleted in 30 days',
       text: [
@@ -90,7 +99,16 @@ export async function inactiveAccounts(
         '',
         'You don’t need to do anything if you’re happy for it to go.',
       ].join('\n'),
-    }).catch(() => undefined);
+    }).then(
+      () => true,
+      () => false,
+    );
+    if (!sent) {
+      failed++;
+      continue;
+    }
+    failed = 0;
+    warned++;
     await env.DB.prepare('UPDATE users SET inactive_warned_at = ? WHERE id = ?')
       .bind(now, u.id)
       .run();
@@ -105,5 +123,5 @@ export async function inactiveAccounts(
     .bind(now - grace, now - warnAfter, BATCH)
     .all<{ id: string; email: string }>();
   for (const u of toDelete.results) await deleteAccount(env, u.id, u.email);
-  return { warned: toWarn.results.length, deleted: toDelete.results.length };
+  return { warned, deleted: toDelete.results.length };
 }

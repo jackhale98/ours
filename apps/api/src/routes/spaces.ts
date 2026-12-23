@@ -13,11 +13,28 @@ import { rateLimit } from '../lib/ratelimit';
 export const spaces = new Hono<AppEnv>();
 spaces.use('*', requireAuth);
 
-/** Creates a space with the caller as member 'a'. The cap is enforced atomically in SQL. */
+/** A space id made on the device: random, long enough that nobody can guess one. */
+const NewSpaceId = v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{16,64}$/));
+
+/**
+ * Creates a space with the caller as member 'a'. The cap is enforced atomically in SQL.
+ *
+ * A device may choose the id: if the answer is lost, sending the same request
+ * again returns the space it already made instead of making a second one.
+ */
 spaces.post('/', async (c) => {
   const uid = c.var.user.id;
+  const input = await body(c, v.object({ id: v.optional(NewSpaceId) }));
   const max = num(c.env.MAX_SPACES_PER_USER, 3);
-  const id = newId();
+  const id = input.id ?? newId();
+  const mine = () =>
+    c.env.DB.prepare('SELECT role FROM memberships WHERE space_id = ? AND user_id = ?')
+      .bind(id, uid)
+      .first<{ role: 'a' | 'b' }>();
+  if (input.id) {
+    const made = await mine();
+    if (made) return c.json({ id, role: made.role });
+  }
   const now = Date.now();
   // The membership insert is conditional on the cap, and the guard row aborts
   // (rolls back) the whole batch, including the space, when over it.
@@ -32,7 +49,13 @@ spaces.post('/', async (c) => {
       ).bind(id, uid, now),
     ]);
   } catch (err) {
+    // The same request, sent twice at once: the other one made it.
+    const made = input.id ? await mine() : null;
+    if (made) return c.json({ id, role: made.role });
     if (isQuotaAbort(err)) throw new HttpError(409, 'too_many_spaces');
+    // Someone else's id: refused, saying nothing about whose or what it is.
+    if (input.id && String((err as Error)?.message).includes('UNIQUE constraint failed: spaces.id'))
+      throw new HttpError(409, 'id_unavailable', 'Couldn’t create the space. Try again.');
     throw err;
   }
   return c.json({ id, role: 'a' }, 201);

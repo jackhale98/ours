@@ -58,6 +58,9 @@ export function notCalendarMessage(text: string, headers: Headers): string {
   return 'That link isn’t a calendar (.ics) file.';
 }
 
+const unreachable = () =>
+  new HttpError(502, 'unreachable', 'Couldn’t reach that calendar. Try again later.');
+
 export const calendars = new Hono<AppEnv>();
 calendars.use('*', requireAuth);
 
@@ -86,7 +89,7 @@ calendars.post('/fetch', async (c) => {
         signal,
       });
     } catch {
-      throw new HttpError(502, 'unreachable', 'Couldn’t reach that calendar. Try again later.');
+      throw unreachable();
     }
     if (res.status >= 300 && res.status < 400) {
       const next = res.headers.get('Location');
@@ -123,7 +126,10 @@ calendars.post('/fetch', async (c) => {
   let size = 0;
   if (reader) {
     for (;;) {
-      const { done, value } = await reader.read();
+      // The connection dropped, or time ran out, partway through.
+      const { done, value } = await reader.read().catch(() => {
+        throw unreachable();
+      });
       if (done) break;
       size += value.byteLength;
       if (size > MAX_CALENDAR_BYTES) {
