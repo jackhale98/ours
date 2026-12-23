@@ -101,7 +101,7 @@ Everything below happens in the Cloudflare dashboard, GitHub and your email prov
 
 ## Updating
 
-Pull from upstream into your fork and push. Migrations run before the new Worker deploys (step 6, or run step 4 again by hand). Read `docs/adr` and the release notes for anything that needs action.
+Pull from upstream into your fork and push. The API deploy waits for the web app's, then migrations run before the new Worker deploys (step 6, or run step 4 again by hand). Read `docs/adr` and the release notes for anything that needs action.
 
 ## Configuration
 
