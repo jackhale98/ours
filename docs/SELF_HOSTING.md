@@ -107,7 +107,7 @@ Pull from upstream into your fork and push. Migrations run before the new Worker
 
 | Where | Name | Meaning |
 |---|---|---|
-| Web build env / repo variable | `OURS_BASE` | Base path. `/<repo>/` for a Pages project site, `/` for a custom domain. |
+| Web build env / repo variable | `OURS_BASE` | Base path. `/<repo>/` for a Pages project site, `/` for a custom domain. Unset, the workflows use `/` when `WEB_HOST` is `cloudflare` and `/<repo>/` otherwise, for deploys and for the hashes published with a release. |
 | Web build env / repo variable `API_URL` | `VITE_API_URL` | Origin of your Worker. Also added to the CSP `connect-src`. |
 | Web build env / repo variables | `OURS_OPERATOR`, `OURS_CONTACT` | Who runs your instance and a contact email, shown on the privacy, terms and accessibility pages. **Set these before opening accounts**: while `OURS_OPERATOR` is empty the pages say it is a preview instance. |
 | Web build env / repo variables | `OURS_GOVERNING_LAW`, `OURS_REGION`, `OURS_EMAIL_PROVIDER`, `OURS_LEGAL_DATE` | Fill the matching blanks in the legal pages (e.g. "the law of England and Wales", "data stored in the EU", "Resend"). Have the pages reviewed for your jurisdiction; they are a plain-language starting point, not legal advice. |
@@ -123,7 +123,7 @@ Pull from upstream into your fork and push. Migrations run before the new Worker
 | `wrangler secret put` | `RATE_LIMIT_SALT` | Random string used to hash rate-limit keys and to key the hash of emailed sign-in codes. Required when `EMAIL_PROVIDER` is `resend`. |
 | `wrangler.jsonc` vars | `MAX_SPACES_PER_USER`, `MAX_DEVICES_PER_USER`, `MAX_SPACE_BYTES`, `MAX_PUSHES_PER_MINUTE`, `MAX_PUSHES_PER_HOUR` | Quotas (defaults 3, 10, 20 MB, 120 sync pushes a minute, 60 notifications an hour). |
 | `wrangler.jsonc` vars | `PUSH_ROWS_PER_RUN`, `PUSH_REQUESTS_PER_RUN` | Notifications sent per cron run, once a minute (defaults 40 and 40, within the Workers Free plan's 50 subrequests per run). On Workers Paid, raise them (production uses 200 and 400) and keep `limits.cpu_ms` as a ceiling; on Free, remove the `limits` block and these two vars from `env.production`. |
-| `wrangler.jsonc` vars | `INACTIVE_WARN_DAYS`, `INACTIVE_GRACE_DAYS` | Inactive accounts get a warning email after this many days (default 365) and are deleted this many days later (default 30). Keep the privacy policy in step. |
+| `wrangler.jsonc` vars | `INACTIVE_WARN_DAYS`, `INACTIVE_GRACE_DAYS` | Inactive accounts get a warning email after this many days (default 365) and are deleted this many days later (default 30). If the warning can't be sent it's tried again the next day, and nobody is deleted without one. Keep the privacy policy in step. |
 | `wrangler.jsonc` vars | `VAPID_SUBJECT` | Web Push contact (`mailto:` or https; defaults to `APP_URL`). |
 | Secrets | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Web Push key pair. None set = notifications off. See "Notifications" below. |
 | Repo variable | `WEB_HOST` | `cloudflare` deploys the web app with `apps/web/wrangler.jsonc` instead of GitHub Pages (ADR 0014). |

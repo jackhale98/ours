@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { env } from 'cloudflare:test';
+import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
+import { uuidv7 } from '@ours/core/schema';
 import { describe, expect, it } from 'vitest';
-import { call, couple, envelope, signIn, uniqueEmail } from './helpers';
+import { createApp } from '../src/app';
+import { call, couple, envelope, ORIGIN, signIn, uniqueEmail } from './helpers';
 
 const push = (token: string, spaceId: string, items: { envelope: unknown; base_rev: number }[]) =>
   call('/sync/push', { token, body: { space_id: spaceId, items } });
@@ -152,12 +154,76 @@ describe('quotas', () => {
     expect(space?.bytes).toBe(3 * (60_000 + 24 + 256));
   });
 
-  it('refuses oversized records', async () => {
-    const { sam, spaceId } = await couple();
-    const res = await push(sam.token, spaceId, [
-      { envelope: envelope(spaceId, { size: 70_000 }), base_rev: 0 },
+  it('refuses only the oversized record in a push and keeps the rest', async () => {
+    const { sam, alex, spaceId } = await couple();
+    const [before, big, after] = [
+      envelope(spaceId),
+      envelope(spaceId, { size: 70_000 }),
+      envelope(spaceId, { size: 64 * 1024 }), // exactly the most allowed
+    ];
+    const res = await push(
+      sam.token,
+      spaceId,
+      [before, big, after].map((e) => ({ envelope: e, base_rev: 0 })),
+    );
+    expect(res.status).toBe(200);
+    expect(res.json.results.map((r: { status: string }) => r.status)).toEqual([
+      'ok',
+      'rejected',
+      'ok',
     ]);
-    expect(res.status).toBe(422); // rejected by the shared envelope schema
+    expect(res.json.results[1]).toEqual({ status: 'rejected', id: big.id, reason: 'too_large' });
+    const pulled = await pull(alex.token, spaceId);
+    expect(pulled.json.envelopes.map((e: { id: string }) => e.id)).toEqual([before.id, after.id]);
+  });
+
+  it('a whole push that loses a race comes back as conflicts, with the storage count right', async () => {
+    const { sam, alex, spaceId } = await couple();
+    const ids = Array.from({ length: 100 }, () => uuidv7());
+    const items = () => ids.map((id) => ({ envelope: envelope(spaceId, { id }), base_rev: 0 }));
+    // Alex's push lands after Sam's has read the records and before it writes.
+    let raced = false;
+    const DB = new Proxy(env.DB, {
+      get(db, key) {
+        if (key === 'batch')
+          return async (statements: D1PreparedStatement[]) => {
+            if (!raced) {
+              raced = true;
+              expect((await push(alex.token, spaceId, items())).status).toBe(200);
+            }
+            return db.batch(statements);
+          };
+        const value = Reflect.get(db, key);
+        return typeof value === 'function' ? value.bind(db) : value;
+      },
+    });
+    const ctx = createExecutionContext();
+    const res = await createApp().fetch(
+      new Request('https://api.example/sync/push', {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          Authorization: `Bearer ${sam.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ space_id: spaceId, items: items() }),
+      }),
+      { ...env, DB },
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      results: { status: string; current?: { updated_by: string } }[];
+    };
+    expect(json.results).toHaveLength(100);
+    expect(
+      json.results.every((r) => r.status === 'conflict' && r.current?.updated_by === alex.userId),
+    ).toBe(true);
+    const space = await env.DB.prepare('SELECT bytes FROM spaces WHERE id = ?')
+      .bind(spaceId)
+      .first<{ bytes: number }>();
+    expect(space?.bytes).toBe(100 * (96 + 24 + 256));
   });
 });
 

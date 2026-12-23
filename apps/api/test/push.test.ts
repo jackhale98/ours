@@ -198,6 +198,24 @@ describe('quiet hours', () => {
     expect(quietUntil(at('2026-11-04T03:30:00Z'), q)).toBe(at('2026-11-04T12:00:00Z'));
     expect(quietUntil(at('2026-11-04T13:00:00Z'), q)).toBeNull();
   });
+  it('ends by the clock on the wall on nights when the clocks change', () => {
+    const q = { start: 22 * 60, end: 7 * 60, tz: 'America/New_York' };
+    // Forward on 14 March 2027: 7 AM is EDT (UTC-4).
+    expect(quietUntil(at('2027-03-14T04:00:30Z'), q)).toBe(at('2027-03-14T11:00:00Z'));
+    // Back on 7 November 2027: 7 AM is EST (UTC-5).
+    expect(quietUntil(at('2027-11-07T03:00:30Z'), q)).toBe(at('2027-11-07T12:00:00Z'));
+    // After the change, and the night after: nothing to correct.
+    expect(quietUntil(at('2027-03-14T10:00:00Z'), q)).toBe(at('2027-03-14T11:00:00Z'));
+    expect(quietUntil(at('2027-03-15T04:00:00Z'), q)).toBe(at('2027-03-15T11:00:00Z'));
+    // 2:30 AM doesn't happen on 14 March: they end when the clock jumps to 3.
+    expect(quietUntil(at('2027-03-14T04:00:00Z'), { ...q, end: 2 * 60 + 30 })).toBe(
+      at('2027-03-14T07:00:00Z'),
+    );
+    // A half-hour change (Lord Howe Island, forward on 3 October 2027).
+    expect(quietUntil(at('2027-10-02T13:00:00Z'), { ...q, tz: 'Australia/Lord_Howe' })).toBe(
+      at('2027-10-02T20:00:00Z'),
+    );
+  });
   it('is off when unset or empty', () => {
     expect(quietUntil(Date.now(), { start: null, end: null, tz: null })).toBeNull();
     expect(quietUntil(Date.now(), { start: 60, end: 60, tz: 'UTC' })).toBeNull();
@@ -329,10 +347,94 @@ describe('push routes', () => {
     await sendDue(env, Date.now());
     expect(sent).toHaveLength(0);
     await sendDue(env, Date.now() + 61 * 60_000);
-    expect(sent.filter((s) => s.url === phone.endpoint)).toHaveLength(1);
+    const held = sent.filter((s) => s.url === phone.endpoint);
+    expect(held).toHaveLength(1);
+    // Like any other from the partner: a day from when it was sent, not an
+    // hour from when quiet hours end, and not marked as urgent.
+    expect(held[0]?.headers.get('Urgency')).toBe('normal');
+    const ttl = Number(held[0]?.headers.get('TTL'));
+    expect(ttl).toBeGreaterThan(86_400 - 62 * 60);
+    expect(ttl).toBeLessThanOrEqual(86_400 - 60 * 60);
     // Sent once only.
     await sendDue(env, Date.now() + 62 * 60_000);
     expect(sent.filter((s) => s.url === phone.endpoint)).toHaveLength(1);
+  });
+
+  it('a held notification waits out an outage, but not past the time its sender gave', async () => {
+    await env.DB.prepare('DELETE FROM reminders').run();
+    const { sam, alex, spaceId } = await couple();
+    const phone = await browser();
+    await call('/push/subscription', {
+      token: alex.token,
+      method: 'PUT',
+      body: phone.subscription,
+    });
+    const nowMin = new Date().getUTCHours() * 60 + new Date().getUTCMinutes();
+    await call('/push/quiet', {
+      token: alex.token,
+      method: 'PUT',
+      body: { start: (nowMin + 1440 - 60) % 1440, end: (nowMin + 60) % 1440, tz: 'UTC' },
+    });
+    const hold = (ttl_seconds: number) =>
+      call('/push/notify', {
+        token: sam.token,
+        body: {
+          space_id: spaceId,
+          key_version: 1,
+          to: 'partner',
+          ttl_seconds,
+          payload: sealed(spaceId, 'Hi'),
+        },
+      });
+    await hold(600); // no use any more once quiet hours end
+    await hold(6 * 3600);
+    const sent = capturePushes();
+    // No run until three hours after quiet hours ended.
+    await sendDue(env, Date.now() + 4 * 3_600_000);
+    expect(sent).toHaveLength(1);
+    expect(Number(sent[0]?.headers.get('TTL'))).toBeLessThanOrEqual(2 * 3600);
+    const left = await env.DB.prepare('SELECT COUNT(*) AS n FROM reminders WHERE space_id = ?')
+      .bind(spaceId)
+      .first<{ n: number }>();
+    expect(left?.n).toBe(0);
+  });
+
+  it('replacing the list keeps a reminder that is due but not sent yet', async () => {
+    await env.DB.prepare('DELETE FROM reminders').run();
+    const { sam, spaceId } = await couple();
+    const phone = await browser();
+    await call('/push/subscription', { token: sam.token, method: 'PUT', body: phone.subscription });
+    const item = (fire_at: number) => ({
+      fire_at,
+      key_version: 1,
+      payload: sealed(spaceId, 'r', { scope: 'user', recipient: sam.userId }),
+    });
+    const replace = (items: unknown[]) =>
+      call('/push/reminders', {
+        token: sam.token,
+        method: 'PUT',
+        body: { space_id: spaceId, items },
+      });
+    const now = Date.now();
+    const tomorrow = now + 86_400_000;
+    await replace([item(now + 60_000), item(tomorrow)]);
+    // Its time comes, and the push service has a hiccup: kept for another try.
+    await env.DB.prepare('UPDATE reminders SET fire_at = ? WHERE fire_at = ?')
+      .bind(now - 1000, now + 60_000)
+      .run();
+    const failed = capturePushes(503);
+    await sendDue(env, now);
+    expect(failed).toHaveLength(1);
+    // The device sends its list again, without the one that has passed.
+    expect((await replace([item(tomorrow)])).json.stored).toBe(1);
+    const sent = capturePushes();
+    await sendDue(env, now + 6 * 60_000);
+    expect(sent).toHaveLength(1);
+    // Tomorrow's was replaced, not doubled.
+    const left = await env.DB.prepare('SELECT fire_at FROM reminders WHERE space_id = ?')
+      .bind(spaceId)
+      .all<{ fire_at: number }>();
+    expect(left.results).toEqual([{ fire_at: tomorrow }]);
   });
 
   it('stores my reminders, replaces them, and sends each at its time to me only', async () => {

@@ -251,16 +251,21 @@ sync.post('/push', async (c) => {
         });
       }
       if (lost.length) {
-        // Lost a race with another device: report the current versions, and
-        // recompute the space's byte count since our delta over-counted.
+        // Lost a race with another device: our delta over-counted, so
+        // recompute the space's byte count (first, so that nothing after it
+        // can leave the count wrong), and report the current versions.
         // Only records the caller may see: anything else that took the id in
         // the meantime is reported as not allowed, never shown.
+        await c.env.DB.prepare(`UPDATE spaces SET bytes = ${SPACE_BYTES_SQL} WHERE id = ?`)
+          .bind(req.space_id, req.space_id)
+          .run();
+        // Ids as one JSON value: D1 allows 100 bound parameters a query.
         const current = await c.env.DB.prepare(
           `SELECT ${COLUMNS} FROM records
-            WHERE id IN (${lost.map(() => '?').join(',')})
-              AND space_id = ? AND (scope = 'space' OR owner_user_id = ?)`,
+            WHERE id IN (SELECT value FROM json_each(?1))
+              AND space_id = ?2 AND (scope = 'space' OR owner_user_id = ?3)`,
         )
-          .bind(...lost, req.space_id, uid)
+          .bind(JSON.stringify(lost), req.space_id, uid)
           .all<Row>();
         for (const id of lost) {
           const r = current.results.find((x) => x.id === id);
@@ -271,9 +276,6 @@ sync.post('/push', async (c) => {
               : { status: 'rejected', id, reason: 'not_allowed' },
           );
         }
-        await c.env.DB.prepare(`UPDATE spaces SET bytes = ${SPACE_BYTES_SQL} WHERE id = ?`)
-          .bind(req.space_id, req.space_id)
-          .run();
       }
     }
   }

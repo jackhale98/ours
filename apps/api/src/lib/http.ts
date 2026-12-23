@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { MAX_PUSH_BYTES } from '@ours/core/sync';
 import type { Context } from 'hono';
 import * as v from 'valibot';
 
@@ -13,7 +14,8 @@ export class HttpError extends Error {
   }
 }
 
-export const MAX_BODY_BYTES = 1024 * 1024;
+/** For every route; clients split pushes to fit it. */
+export const MAX_BODY_BYTES = MAX_PUSH_BYTES;
 
 /** Reads the body as text, stopping as soon as it passes MAX_BODY_BYTES (no full buffering). */
 async function readLimited(c: Context): Promise<string> {

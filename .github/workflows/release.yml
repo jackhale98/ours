@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Publishes a GitHub release for a version tag (v1.0.0 …) with the hashes of
-# every file in the production web build, so anyone can check that what
-# GitHub Pages serves is what this commit builds.
+# every file in the production web build, so anyone can check that what the
+# site serves is what this commit builds.
 name: Release
 
 on:
@@ -24,7 +24,9 @@ jobs:
       - run: pnpm lint && pnpm typecheck && pnpm test && pnpm check:licenses && pnpm check:worker
       - run: pnpm build
         env:
-          OURS_BASE: ${{ vars.OURS_BASE || format('/{0}/', github.event.repository.name) }}
+          # The same defaults as deploy-web.yml, or the hashes wouldn't match
+          # the site: "/" on Cloudflare, /<repo>/ on GitHub Pages.
+          OURS_BASE: ${{ vars.OURS_BASE || (vars.WEB_HOST == 'cloudflare' && '/' || format('/{0}/', github.event.repository.name)) }}
           VITE_API_URL: ${{ vars.API_URL }}
           VITE_TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}
           OURS_OPERATOR: ${{ vars.OURS_OPERATOR }}
@@ -48,7 +50,7 @@ jobs:
           {
             echo "Built from ${GITHUB_SHA}."
             echo
-            echo "To check what your browser runs, compare the files served by GitHub Pages with build-hashes.txt (sha256)."
+            echo "To check what your browser runs, compare the files the site serves with build-hashes.txt (sha256)."
             echo "See CHANGELOG.md for what changed."
           } > notes.md
           gh release create "$TAG" build-hashes.txt web-build.tar.gz THIRD_PARTY_NOTICES.md \

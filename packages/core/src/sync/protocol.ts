@@ -5,7 +5,10 @@
  * Push: up to MAX_PUSH envelopes, each with the rev it was based on
  * (0 for a new record). The server accepts a record only if its stored rev
  * still equals base_rev; otherwise it returns the current envelope as a
- * conflict and the client merges and retries.
+ * conflict and the client merges and retries. A record whose ciphertext is
+ * over MAX_CIPHERTEXT_BYTES is rejected on its own (`too_large`); a request
+ * body over MAX_PUSH_BYTES is refused whole, so clients split pushes by size
+ * as well as by count.
  *
  * Pull: envelopes with rev > since, ordered by rev, at most `limit`.
  */
@@ -13,6 +16,8 @@ import * as v from 'valibot';
 import { Envelope, EnvelopeInput, Id, RecordId } from '../schema/envelope';
 
 export const MAX_PUSH = 100;
+/** Largest push request body the server reads, in bytes of JSON. */
+export const MAX_PUSH_BYTES = 1024 * 1024;
 export const MAX_PULL = 500;
 
 export const PushItem = v.strictObject({
@@ -45,7 +50,7 @@ export const PushResult = v.variant('status', [
   v.strictObject({ status: v.literal('ok'), id: RecordId, rev: v.number() }),
   /** Stored rev differed from base_rev. `current` is what the server holds now. */
   v.strictObject({ status: v.literal('conflict'), id: RecordId, current: Envelope }),
-  /** Not allowed (wrong space, someone else's user record, quota). Do not retry unchanged. */
+  /** Not allowed (wrong space, someone else's user record, too large, quota). Do not retry unchanged. */
   v.strictObject({ status: v.literal('rejected'), id: RecordId, reason: v.string() }),
 ]);
 export type PushResult = v.InferOutput<typeof PushResult>;
