@@ -23,6 +23,9 @@ export default defineConfig({
   ],
   test: {
     name: 'api',
+    // Some tests make dozens of real requests with real crypto: about a second
+    // each, but over the default 5 s on a busy CI machine.
+    testTimeout: 20_000,
     include: ['test/**/*.test.ts'],
     setupFiles: ['./test/setup.ts'],
   },
