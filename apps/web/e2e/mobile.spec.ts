@@ -107,8 +107,15 @@ test('today’s plans are on the first screen, and nothing runs off the side', a
   await page.goto('/#plan');
   const first = page.locator('.day.today .ev').first();
   await expect(first).toBeVisible();
-  const box = await first.boundingBox();
-  expect(box?.y ?? 9999).toBeLessThan(page.viewportSize()?.height ?? 0);
+  // Whole, above the tab bar, on an iPhone with Safari's bars showing. What
+  // needs an answer comes right after today.
+  const asked = page.locator('.ask').first();
+  const top = async (l: typeof first) => (await l.boundingBox())?.y ?? 9999;
+  await page.setViewportSize({ width: 393, height: 659 });
+  const plan = await first.boundingBox();
+  const bar = await top(page.getByRole('navigation', { name: 'Main' }).last());
+  expect((plan?.y ?? 9999) + (plan?.height ?? 0)).toBeLessThan(bar);
+  expect(await top(asked)).toBeGreaterThan(plan?.y ?? 0);
   // What Alex changed is one line until it's opened.
   await expect(page.getByRole('heading', { name: /New from Alex/ })).toBeVisible();
   await page.getByRole('button', { name: 'Show', exact: true }).click();
