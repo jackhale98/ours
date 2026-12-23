@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # to see when the web deploy is done
 
 concurrency:
   group: deploy-api
@@ -36,6 +37,26 @@ jobs:
             echo "::error::Set env.production's database_id in apps/api/wrangler.jsonc (wrangler d1 create ours)."
             exit 1
           fi
+      # The web app understands the old API and the new one; an older web app
+      # may not understand a newer API. So the web app goes first. Running
+      # this workflow by hand skips the wait.
+      - name: Wait for this commit's web deploy
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in $(seq 90); do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-web.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
+              --jq '.workflow_runs[0] | "\(.status) \(.conclusion)"' || true)
+            echo "Web deploy: ${run:-unknown}"
+            case "$run" in
+              "completed success") exit 0 ;;
+              completed*) echo "::error::The web app wasn't deployed. Fix that, then run Deploy API by hand."; exit 1 ;;
+            esac
+            sleep 10
+          done
+          echo "::error::The web deploy didn't finish in 15 minutes. Run Deploy API by hand once it has."
+          exit 1
       - name: Apply D1 migrations
         working-directory: apps/api
         run: pnpm exec wrangler d1 migrations apply ours --remote --env production
