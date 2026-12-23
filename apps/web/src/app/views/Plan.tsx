@@ -612,6 +612,27 @@ export function PlanView() {
   }
   const days = shownDays(agendaFrom(from, 7 * weeks.value), hidden.value);
   const cds = countdowns.value;
+  // A couple of questions in full, then one line: they don't push today off
+  // the screen (review 0009, P-2). On a phone even one would, so today's
+  // plans come first there.
+  const asks = (
+    <>
+      {awaitingMe.value.slice(0, ASKS_SHOWN).map((e) => (
+        <AskCard key={e.id} id={e.id} />
+      ))}
+      {awaitingMe.value.length > ASKS_SHOWN && (
+        <a class="asks-more" href="#inbox">
+          <Icon name="inbox" size={16} />
+          <span>
+            {awaitingMe.value.length - ASKS_SHOWN} more{' '}
+            {awaitingMe.value.length - ASKS_SHOWN === 1 ? 'needs' : 'need'} your answer
+          </span>
+          <span class="free-cta">Go through</span>
+        </a>
+      )}
+    </>
+  );
+  const todayFirst = compact.value && days[0]?.date === t && days[0].rows.length > 0;
   return (
     <>
       {header}
@@ -679,21 +700,7 @@ export function PlanView() {
           <SideCards />
         </div>
         <div class="plan-main">
-          {/* A couple of questions in full, then one line: they don't push
-              today off the screen (review 0009, P-2). */}
-          {awaitingMe.value.slice(0, ASKS_SHOWN).map((e) => (
-            <AskCard key={e.id} id={e.id} />
-          ))}
-          {awaitingMe.value.length > ASKS_SHOWN && (
-            <a class="asks-more" href="#inbox">
-              <Icon name="inbox" size={16} />
-              <span>
-                {awaitingMe.value.length - ASKS_SHOWN} more{' '}
-                {awaitingMe.value.length - ASKS_SHOWN === 1 ? 'needs' : 'need'} your answer
-              </span>
-              <span class="free-cta">Go through</span>
-            </a>
-          )}
+          {!todayFirst && asks}
           <div class="agenda">
             <button
               type="button"
@@ -768,6 +775,7 @@ export function PlanView() {
                       )}
                     </div>
                   </section>
+                  {i === 0 && todayFirst && asks}
                 </>
               );
             })}
