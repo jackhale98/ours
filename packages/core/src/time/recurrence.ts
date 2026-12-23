@@ -100,7 +100,21 @@ function feasible(opts: Partial<Options>): boolean {
       ? [opts.bysetpos]
       : [];
   if (setpos.length) {
-    if (days.length || ordinal) return false;
+    if (ordinal || (days.length && weekdays.length)) return false;
+    if (days.length) {
+      // Days up to the 28th are in every month. Counted from one end only:
+      // the 28th and the last day are the same day in February.
+      const sure = (sign: number) =>
+        new Set(days.filter((d) => d * sign >= 1 && d * sign <= 28)).size;
+      const perMonth = Math.max(sure(1), sure(-1));
+      const perPeriod =
+        opts.freq === RRule.MONTHLY
+          ? perMonth
+          : opts.freq === RRule.YEARLY
+            ? perMonth * (new Set(months).size || 12)
+            : 0;
+      return setpos.every((p) => p !== 0 && Math.abs(p) <= perPeriod);
+    }
     const perWeek = Math.max(1, weekdays.length);
     const nMonths = Math.max(1, months.length);
     const candidates =
@@ -146,6 +160,58 @@ export function isValidRRule(rule: string): boolean {
   } catch {
     return false;
   }
+}
+
+/* ---------- month ends ----------
+ *
+ * "Every month" from the 31st means the last day of shorter months, not (as a
+ * bare RRULE reads) only the seven months that have a 31st. The same goes for
+ * "every year" from 29 February. A rule that names its days is left as it is:
+ * imported rules always name them (see ics/parse.ts), so they keep the
+ * meaning they have in the calendar they came from.
+ */
+
+const PLAIN_PARTS = new Set(['FREQ', 'INTERVAL', 'COUNT', 'UNTIL', 'WKST']);
+
+const ruleParts = (rule: string) =>
+  new Map(rule.split(';').map((p) => p.split('=') as [string, string]));
+
+/** Names the day a plain monthly or yearly rule takes from its start, if short months lack it. */
+export function pinMonthDay(rrule: string, start: string): string {
+  const parts = ruleParts(rrule);
+  if (![...parts.keys()].every((k) => PLAIN_PARTS.has(k))) return rrule;
+  const { month, day } = parseWall(start.slice(0, 10));
+  if (parts.get('FREQ') === 'MONTHLY' && day >= 29) return `${rrule};BYMONTHDAY=${day}`;
+  if (parts.get('FREQ') === 'YEARLY' && month === 2 && day === 29)
+    return `${rrule};BYMONTH=2;BYMONTHDAY=29`;
+  return rrule;
+}
+
+/** The rule for "on that day, or the last day of a shorter month". */
+function clampMonthDay(pinned: string): string {
+  const parts = ruleParts(pinned);
+  const day = Number(parts.get('BYMONTHDAY'));
+  const others = [...parts.keys()].filter((k) => !PLAIN_PARTS.has(k) && k !== 'BYMONTHDAY');
+  if (parts.get('FREQ') === 'YEARLY') {
+    if (day !== 29 || parts.get('BYMONTH') !== '2' || others.length !== 1) return pinned;
+    parts.set('BYMONTHDAY', '-1');
+  } else {
+    if (parts.get('FREQ') !== 'MONTHLY' || others.length || !(day >= 29 && day <= 31))
+      return pinned;
+    parts.set('BYMONTHDAY', day === 31 ? '-1' : day === 30 ? '28,29,30' : '28,29');
+    if (day !== 31) parts.set('BYSETPOS', '-1');
+  }
+  return [...parts].map((kv) => kv.join('=')).join(';');
+}
+
+/**
+ * The rule a series really follows, written out in full: the same rule, except
+ * that a plain "every month" or "every year" from a day some months lack falls
+ * on their last day. For other calendars, which would skip those months.
+ */
+export function effectiveRule(rrule: string, start: string): string {
+  const pinned = pinMonthDay(rrule, start);
+  return pinned === rrule ? rrule : clampMonthDay(pinned);
 }
 
 function floating(local: string): Date {
@@ -372,9 +438,16 @@ export function expand(
   const endWall = event.all_day ? `${event.end}T00:00` : event.end;
   const duration = wallMinutes(startWall, endWall);
 
+  // A start in the hour the clocks skip moves forward past it, perhaps past
+  // the end too: then the plan keeps its length, rather than disappearing.
+  const span = (s: string, e: string) => {
+    const start = toInstant(s, zone);
+    const end = toInstant(e, zone);
+    const length = wallMinutes(s, e);
+    return { start, end: end <= start && length > 0 ? start + length * 60_000 : end };
+  };
   const make = (localStart: string, index: number): Occurrence => ({
-    start: toInstant(localStart, zone),
-    end: toInstant(addWallMinutes(localStart, duration), zone),
+    ...span(localStart, addWallMinutes(localStart, duration)),
     localStart: event.all_day ? localStart.slice(0, 10) : localStart,
     index,
   });
@@ -391,7 +464,8 @@ export function expand(
   // Search a floating window wide enough to cover any zone offset (±14 h)
   // and occurrences that start before `from` but are still running.
   const pad = 15 * 60 * 60_000 + duration * 60_000;
-  const all = windowDates(event.rrule, startWall, from - pad, to + pad);
+  const rule = effectiveRule(event.rrule, startWall);
+  const all = windowDates(rule, startWall, from - pad, to + pad);
   const inRange = (o: Occurrence) =>
     overlaps(o) || (o.start === o.end && o.start >= from && o.start < to);
   // Days changed on their own: skipped ones drop out, moved ones drop out
@@ -412,9 +486,8 @@ export function expand(
     const s = event.all_day ? `${x.to.start}T00:00` : x.to.start;
     const e = event.all_day ? `${x.to.end}T00:00` : x.to.end;
     const o: Occurrence = {
-      start: toInstant(s, zone),
-      end: toInstant(e, zone),
-      localStart: event.all_day ? x.to.start : x.to.start,
+      ...span(s, e),
+      localStart: x.to.start,
       index: Math.floor(floating(at).getTime() / 60_000),
       movedFrom: x.at,
     };
@@ -434,23 +507,71 @@ export function daysTouched(o: Occurrence, tz: string): string[] {
   return days;
 }
 
+/** How far ahead to look for a series' next date: a year first, then nine (29 February). */
+const LOOK_AHEAD = [400 * DAY, 9 * 366 * DAY];
+
 /**
- * The next date a repeating task is due after it is done (dates only,
- * 'YYYY-MM-DD'). Counted from its current due date when that is still ahead
- * (done early), otherwise from today, so an overdue task doesn't come back
- * already overdue. Null if the rule has no further dates.
+ * The first date (in `zone`) from `fromDate` on that an event starts on, or
+ * null if there is none: for a repeating one, its next day, with skipped and
+ * moved days taken into account.
  */
-export function nextDueDate(rrule: string, due: string | null, today: string): string | null {
+export function nextOccurrenceDate(
+  event: Schedulable,
+  fromDate: string,
+  zone: string,
+): string | null {
+  const from = toInstant(`${fromDate}T00:00`, zone);
+  if (!event.rrule) {
+    const start = event.all_day
+      ? event.start.slice(0, 10)
+      : dateIn(toInstant(event.start, event.tz ?? zone), zone);
+    return start >= fromDate ? start : null;
+  }
+  for (const ahead of LOOK_AHEAD) {
+    const next = expand(event, from, from + ahead, zone).find((o) => o.start >= from);
+    if (next) return event.all_day ? next.localStart.slice(0, 10) : dateIn(next.start, zone);
+  }
+  return null;
+}
+
+/**
+ * When a repeating task is due next once it is done (dates only,
+ * 'YYYY-MM-DD'), and the repeat to store with that date. Counted from its
+ * current due date when that is still ahead (done early), otherwise from
+ * today, so an overdue task doesn't come back already overdue. Null if the
+ * rule has no further dates.
+ *
+ * The repeat changes only when a short month cut the date short (31 January,
+ * then 28 February): it then names the day, so the task goes back to the 31st
+ * in March instead of staying on the 28th for good.
+ */
+export function nextDue(
+  rrule: string,
+  due: string | null,
+  today: string,
+): { due: string; repeat: string } | null {
   if (!isValidRRule(rrule)) return null;
   const anchor = due ?? today;
   const after = due && due > today ? due : today;
-  const afterInstant = Date.parse(`${after}T00:00:00Z`) + 86_400_000;
-  const occ = expand(
-    { start: anchor, end: addDays(anchor, 1), all_day: true, tz: null, rrule },
-    afterInstant,
-    afterInstant + 2 * 366 * 86_400_000,
-    'UTC',
-  );
-  const first = occ.find((o) => o.localStart > after);
-  return first ? first.localStart.slice(0, 10) : null;
+  const from = Date.parse(`${after}T00:00:00Z`) + DAY;
+  const pinned = pinMonthDay(rrule, anchor);
+  const series = {
+    start: anchor,
+    end: addDays(anchor, 1),
+    all_day: true,
+    tz: null,
+    rrule: clampMonthDay(pinned),
+  };
+  for (const ahead of LOOK_AHEAD) {
+    const next = expand(series, from, from + ahead, 'UTC').find((o) => o.localStart > after);
+    if (!next) continue;
+    const date = next.localStart.slice(0, 10);
+    return { due: date, repeat: date.slice(8) === anchor.slice(8) ? rrule : pinned };
+  }
+  return null;
+}
+
+/** Just the date of `nextDue`. */
+export function nextDueDate(rrule: string, due: string | null, today: string): string | null {
+  return nextDue(rrule, due, today)?.due ?? null;
 }

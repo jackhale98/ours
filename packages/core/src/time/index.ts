@@ -2,10 +2,13 @@
 export { commonFree, dailyWindows, freeWithin, type Interval, mergeIntervals } from './free';
 export {
   daysTouched,
+  effectiveRule,
   expand,
   isValidRRule,
   MAX_OCCURRENCES,
+  nextDue,
   nextDueDate,
+  nextOccurrenceDate,
   type Occurrence,
   type Schedulable,
   type SeriesException,

@@ -123,9 +123,13 @@ function mergeExcept(b: unknown, l: unknown, r: unknown, localWins: boolean): Ex
 export type MergeOutcome =
   /** Remote is the result. Store it; nothing to push. */
   | { action: 'take-remote'; record: DecodedRecord }
-  /** Local wins outright. Keep it and push it (with base_rev = remote rev). */
+  /**
+   * Local wins outright, as the later write. Keep it and push it (with
+   * base_rev = remote rev). Never used for an earlier write: the other phone
+   * would take the push for a replay, and put its own version back.
+   */
   | { action: 'keep-local'; record: DecodedRecord }
-  /** A new record combining both sides. Store it and push it. */
+  /** A new record combining both sides (or local's content, stamped anew). Store it and push it. */
   | { action: 'merged'; record: DecodedRecord };
 
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -198,6 +202,15 @@ export function mergeRecord(
   writer: { now: number; device_id: string },
 ): MergeOutcome {
   if (!local) return { action: 'take-remote', record: remote };
+  /** A result as a new write, later than both sides, so every phone takes it. */
+  const stamped = (content: DecodedRecord): MergeOutcome => ({
+    action: 'merged',
+    record: {
+      ...content,
+      updated_at: nextTimestamp(writer.now, Math.max(local.updated_at, remote.updated_at)),
+      device_id: writer.device_id,
+    },
+  });
   const order = compareWrites(local, remote);
   if (order === 0) return { action: 'take-remote', record: remote };
 
@@ -215,9 +228,11 @@ export function mergeRecord(
   if (base && !base.deleted && remote.kind === 'list' && local.deleted !== remote.deleted) {
     const live = local.deleted ? remote : local;
     if (onlyLayout(base.data as Record<string, unknown>, live.data as Record<string, unknown>))
-      return local.deleted
-        ? { action: 'keep-local', record: local }
-        : { action: 'take-remote', record: remote };
+      return !local.deleted
+        ? { action: 'take-remote', record: remote }
+        : order > 0
+          ? { action: 'keep-local', record: local }
+          : stamped(local);
   }
 
   const canFieldMerge =
@@ -271,13 +286,6 @@ export function mergeRecord(
       : { action: 'take-remote', record: remote };
   }
   if (sameJson(merged, remote.data)) return { action: 'take-remote', record: remote };
-  if (sameJson(merged, local.data)) return { action: 'keep-local', record: local };
-  const record = {
-    kind: remote.kind,
-    deleted: false,
-    data: merged,
-    updated_at: nextTimestamp(writer.now, Math.max(local.updated_at, remote.updated_at)),
-    device_id: writer.device_id,
-  } as DecodedRecord;
-  return { action: 'merged', record };
+  if (localWins && sameJson(merged, local.data)) return { action: 'keep-local', record: local };
+  return stamped({ ...remote, data: merged } as DecodedRecord);
 }
