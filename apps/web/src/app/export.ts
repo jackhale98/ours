@@ -16,7 +16,7 @@
  *   themselves (a comment or item follows its plan or list), never from the
  *   file; busy markers are rebuilt, not imported. A summary is shown first.
  */
-import { isEncryptedExport, openExport, sealExport } from '@ours/core/crypto';
+import { isEncryptedExport, openExport, sealExport } from '@ours/core/crypto/export';
 import { type IcsExportEvent, writeIcs } from '@ours/core/ics';
 import { KIND_SCHEMAS, type Kind } from '@ours/core/schema';
 import { isValidRRule } from '@ours/core/time';

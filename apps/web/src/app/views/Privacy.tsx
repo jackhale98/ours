@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { generateRecoveryPhrase, safetyCode } from '@ours/core/crypto';
+import { safetyCode } from '@ours/core/crypto';
+import { generateRecoveryPhrase } from '@ours/core/crypto/recovery';
 import { signal } from '@preact/signals';
 import { currentSafetyCode } from '../../account/session';
 import { setTheme, type ThemePref, theme } from '../../theme';

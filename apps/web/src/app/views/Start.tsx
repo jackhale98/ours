@@ -8,7 +8,7 @@ import {
   generateRecoveryPhrase,
   normalizePhrase,
   pickConfirmationIndices,
-} from '@ours/core/crypto';
+} from '@ours/core/crypto/recovery';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { ApiError } from '../../account/api';
 import {

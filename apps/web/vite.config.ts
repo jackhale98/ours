@@ -4,6 +4,10 @@ import preact from '@preact/preset-vite';
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+/** What opening the app loads besides its frame (App.tsx), the account and the shared basics. */
+const START =
+  /\/src\/(app\/(addtocal|freetime|inbox|invite|itemopen|lists|news|notices|place|planform|reminderpicker|search|series|sheets|thisday)\.tsx?|parse\/quickadd\.ts)$/;
+
 /**
  * Configuration via environment (see docs/SELF_HOSTING.md):
  *   OURS_BASE     base path, e.g. "/ours/" for a GitHub Pages project site, "/" for a custom domain
@@ -92,6 +96,22 @@ export default defineConfig(({ mode }) => {
     name: 'ours-legal',
     transformIndexHtml: (html) => html.replace(/%OURS_[A-Z_]+%/g, (k) => legal[k] ?? k),
   };
+  // rrule always brings its English reader and writer ("every week on Monday"),
+  // which Ours never calls: left out, for a faster start.
+  const rruleTextPlugin: Plugin = {
+    name: 'ours-rrule-text',
+    apply: 'build',
+    enforce: 'pre',
+    resolveId: (id, from) =>
+      id === './nlp/index' && from?.replaceAll('\\', '/').includes('/rrule/dist/esm/')
+        ? '\0rrule-text'
+        : null,
+    load: (id) =>
+      id === '\0rrule-text'
+        ? `const no = () => { throw new Error('rrule text is left out of this build'); };
+           export { no as fromText, no as parseText, no as toText, no as isFullyConvertible };`
+        : null,
+  };
   const devCspPlugin: Plugin = {
     name: 'ours-csp-dev',
     apply: 'serve',
@@ -108,6 +128,7 @@ export default defineConfig(({ mode }) => {
       headersPlugin,
       devCspPlugin,
       legalPlugin,
+      rruleTextPlugin,
       VitePWA({
         strategies: 'injectManifest',
         srcDir: 'src',
@@ -163,6 +184,15 @@ export default defineConfig(({ mode }) => {
           privacy: resolve(import.meta.dirname, 'legal/privacy/index.html'),
           terms: resolve(import.meta.dirname, 'legal/terms/index.html'),
           accessibility: resolve(import.meta.dirname, 'legal/accessibility/index.html'),
+        },
+        output: {
+          codeSplitting: {
+            // Opening the app always needs all of these. Lazy screens share
+            // them, so they'd each be a file of their own, and on a phone
+            // every few files cost another round trip.
+            includeDependenciesRecursively: false,
+            groups: [{ name: 'start', test: START }],
+          },
         },
       },
     },

@@ -4,7 +4,7 @@ import {
   checkConfirmation,
   generateRecoveryPhrase,
   pickConfirmationIndices,
-} from '@ours/core/crypto';
+} from '@ours/core/crypto/recovery';
 import { useEffect, useState } from 'preact/hooks';
 import { ApiError, api } from '../../account/api';
 import { kvGet } from '../../account/db';

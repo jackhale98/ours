@@ -2,6 +2,9 @@
 /**
  * The only module in Ours that touches keys or ciphertext.
  * See docs/adr/0003-crypto-library.md and docs/THREAT_MODEL.md.
+ *
+ * `./recovery` and `./export` are entry points of their own: they bring the
+ * recovery phrase's 2,048-word list, which the app shouldn't load to open.
  */
 export { buildAad } from './aad';
 export { KEY_LENGTH, NONCE_LENGTH, PAD_BLOCK, type Sealed } from './aead';
@@ -31,13 +34,6 @@ export {
   type Scope,
   sealRecord,
 } from './envelope';
-export {
-  type EncryptedExport,
-  EXPORT_FORMAT,
-  isEncryptedExport,
-  openExport,
-  sealExport,
-} from './export';
 export { generateKey, KeyRing, type VersionedKey } from './keys';
 export {
   CLOCK_SKEW_MS,
@@ -63,17 +59,5 @@ export {
   openRekeyInvite,
   parseInviteFragment,
 } from './pairing';
-export {
-  checkConfirmation,
-  generateRecoveryPhrase,
-  isValidPhrase,
-  normalizePhrase,
-  openBackup,
-  PHRASE_WORDS,
-  pickConfirmationIndices,
-  recoveryKeyFromPhrase,
-  resolveWord,
-  sealBackup,
-} from './recovery';
 export { keyId, safetyCode } from './safety';
 export { openUnlock, sealUnlock, UNLOCK_SALT } from './unlock';
