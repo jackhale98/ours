@@ -16,6 +16,8 @@ import {
   type Day,
   dayNum,
   dow,
+  emptyText,
+  evening,
   fmtLong,
   fmtTime,
   monDay,
@@ -26,11 +28,12 @@ import {
   startOfWeek,
   today,
   weekStartsOn,
+  yearNote,
   zone,
 } from '../select';
 import { openEvent, openFreeTime, openQuick } from '../sheets';
 import { Icon, Marker } from '../ui';
-import { EventRow } from './Plan';
+import { blockInk, EventRow } from './Plan';
 
 /* ---------- shared bits ---------- */
 
@@ -242,7 +245,7 @@ function DayPanel({ day }: { day: Day }) {
             dim={routineWhileAway(row, day)}
           />
         ))}
-        {!day.rows.length && <p class="nothing">Nothing planned</p>}
+        {!day.rows.length && <p class="nothing">{emptyText(day)}</p>}
         {day.bothFree && day.date >= today.value && (
           <button type="button" class="free" onClick={() => openFreeTime(day.date)}>
             <Marker owner="both" mode="dash" />
@@ -327,7 +330,7 @@ function useFollowFocus(container: { current: HTMLElement | null }, date: string
 /* ---------- month ---------- */
 
 /** Phones and small tablets: the grid fills the screen and the day lives in a drawer. */
-const compact = signal(
+export const compact = signal(
   typeof matchMedia === 'function' && matchMedia('(max-width: 879.98px)').matches,
 );
 if (typeof matchMedia === 'function') {
@@ -346,8 +349,8 @@ function preview(day: Day): string {
   const first = plans[0];
   if (!first)
     return day.bothFree && day.date >= today.value
-      ? 'Nothing planned · both free this evening'
-      : 'Nothing planned';
+      ? `${emptyText(day)} · both free this evening`
+      : emptyText(day);
   const when = first.allDay ? 'All day' : fmtTime(first.start);
   return `${when} ${first.title}${plans.length > 1 ? `, +${plans.length - 1} more` : ''}`;
 }
@@ -466,7 +469,7 @@ function DayDrawer({ day }: { day: Day }) {
             dim={routineWhileAway(row, day)}
           />
         ))}
-        {!day.rows.length && <p class="nothing">Nothing planned</p>}
+        {!day.rows.length && <p class="nothing">{emptyText(day)}</p>}
         {day.bothFree && day.date >= today.value && (
           <button type="button" class="free" onClick={() => openFreeTime(day.date)}>
             <Marker owner="both" mode="dash" />
@@ -639,7 +642,8 @@ export function MonthView() {
                                   return (
                                     <span
                                       key={r.key}
-                                      class={`mtitle${r.span ? ` mspan${r.span.day > 1 ? ' cont' : ''}${r.span.day < r.span.of ? ' more' : ''}` : ''}`}
+                                      data-own={r.owner}
+                                      class={`mtitle ${blockInk(r)}${r.span ? ` mspan${r.span.day > 1 ? ' cont' : ''}${r.span.day < r.span.of ? ' more' : ''}` : ''}`}
                                     >
                                       <Marker owner={r.owner} {...(mode ? { mode } : {})} />
                                       {/* A bar's name shows where it starts, and again each week. */}
@@ -821,7 +825,8 @@ function AllDayBars({ days }: { days: Day[] }) {
           <button
             type="button"
             key={r.key}
-            class={`wg-chip wg-bar${r.away ? ' away' : ''}${from === 0 && r.span && r.span.day > 1 ? ' cont' : ''}`}
+            data-own={r.owner}
+            class={`wg-chip wg-bar ${blockInk(r)}${r.away ? ' away' : ''}${from === 0 && r.span && r.span.day > 1 ? ' cont' : ''}`}
             style={{ gridColumn: `${from + 2} / ${to + 3}`, gridRow: `${lane + 1}` }}
             aria-label={blockLabel(r)}
             onClick={() => openEvent(r.id, r.occ)}
@@ -859,8 +864,12 @@ function WeekGrid({ days, sel }: { days: Day[]; sel: string }) {
   const nowMin = (now.value - toInstant(`${t}T00:00`, zone)) / 60_000;
   const nowTop = ((nowMin - from * 60) / 60) * HOUR_PX;
   const hours = Array.from({ length: to - from }, (_, i) => from + i);
-  const eveTop = ((17 - from) * 60 * HOUR_PX) / 60;
-  const eveHeight = 5 * HOUR_PX;
+  // The hours you count as evening (Settings), within the hours shown.
+  const hourOf = (hhmm: string) => Number(hhmm.slice(0, 2)) + Number(hhmm.slice(3, 5)) / 60;
+  const eveFrom = Math.max(from, hourOf(evening.value.start));
+  const eveTo = Math.min(to, hourOf(evening.value.end));
+  const eveTop = (eveFrom - from) * HOUR_PX;
+  const eveHeight = Math.max(0, eveTo - eveFrom) * HOUR_PX;
   return (
     <div class="wgrid" style={{ '--hours': hours.length } as Record<string, number>}>
       <div class="wg-head">
@@ -877,7 +886,7 @@ function WeekGrid({ days, sel }: { days: Day[]; sel: string }) {
               focusDate.value = d.date;
             }}
           >
-            <b>{DOW_SHORT[dow(d.date)]}</b> {dayNum(d.date)}
+            <b>{DOW_SHORT[dow(d.date)]}</b> <span class="wg-n">{dayNum(d.date)}</span>
           </button>
         ))}
       </div>
@@ -906,7 +915,7 @@ function WeekGrid({ days, sel }: { days: Day[]; sel: string }) {
                 openQuick({ date: d.date, time: `${String(h).padStart(2, '0')}:00` });
               }}
             >
-              {d.bothFree && d.date >= t && (
+              {d.bothFree && d.date >= t && eveHeight > 0 && (
                 <span class="wg-free" style={{ top: `${eveTop}px`, height: `${eveHeight}px` }}>
                   Both free
                 </span>
@@ -917,7 +926,8 @@ function WeekGrid({ days, sel }: { days: Day[]; sel: string }) {
                   <button
                     type="button"
                     key={b.row.key}
-                    class={`wg-ev${b.row.type === 'busy' ? ' is-masked' : ''}${b.row.status !== 'confirmed' ? ' tentative' : ''}`}
+                    data-own={b.row.owner}
+                    class={`wg-ev ${blockInk(b.row)}${b.row.type === 'busy' ? ' is-masked' : ''}${b.row.status !== 'confirmed' ? ' tentative' : ''}`}
                     style={{
                       top: `${b.top}px`,
                       height: `${Math.max(22, b.height - 2)}px`,
@@ -1013,12 +1023,13 @@ export function WeekView() {
   const selDay = days.find((d) => d.date === sel) ?? days[0];
   const weekSlide = useSlide(start);
   // Swipe on the day strip changes week (a shortcut; the buttons do the same).
-  const touch = useRef<number | null>(null);
+  const touch = useRef<{ x: number; y: number } | null>(null);
   return (
     <>
       <div class="phead">
         <h2 class="ptitle" aria-live="polite">
           {monDay(start)} – {monDay(addDays(start, 6))}
+          {yearNote(addDays(start, 6))}
         </h2>
         <PeriodNav
           unit="week"
@@ -1040,14 +1051,18 @@ export function WeekView() {
       ) : (
         <div
           onTouchStart={(e) => {
-            touch.current = e.touches[0]?.clientX ?? null;
+            const p = e.touches[0];
+            touch.current = p && e.touches.length === 1 ? { x: p.clientX, y: p.clientY } : null;
           }}
           onTouchEnd={(e) => {
-            const x0 = touch.current;
-            const x1 = e.changedTouches[0]?.clientX;
+            const from = touch.current;
+            const end = e.changedTouches[0];
             touch.current = null;
-            if (x0 === null || x1 === undefined || Math.abs(x1 - x0) < 60) return;
-            focusDate.value = addDays(sel, x1 < x0 ? 7 : -7);
+            if (!from || !end) return;
+            const dx = end.clientX - from.x;
+            // Sideways, not scrolling at a slant.
+            if (Math.abs(dx) < 60 || Math.abs(dx) < 1.5 * Math.abs(end.clientY - from.y)) return;
+            focusDate.value = addDays(sel, dx < 0 ? 7 : -7);
           }}
         >
           <div class="slide-host">

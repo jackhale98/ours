@@ -46,6 +46,8 @@ import {
   conflictsFor,
   DATE_ORDER,
   fmtTime,
+  hereTimes,
+  onPlanClock,
   ownerLabel,
   planWhen,
   type Row,
@@ -248,7 +250,7 @@ function QuickAdd({ preset }: { preset: QuickPreset }) {
   const [whoPick, setWho] = useState<Whose | null>(preset.who ?? null);
   const [remembered] = useState<Whose>(() => lastWho() ?? 'ours');
   const [askPick, setAsk] = useState<boolean | null>(null);
-  const [priv, setPriv] = useState(false);
+  const [privPick, setPriv] = useState<boolean | null>(null);
   const [dateOverride, setDate] = useState<string | null>(null);
   const [timeOverride, setTime] = useState<string | null>(null);
   const [repeatOverride, setRepeat] = useState<string | null>(null);
@@ -258,8 +260,9 @@ function QuickAdd({ preset }: { preset: QuickPreset }) {
     dateOrder: DATE_ORDER,
     weekStart: weekStartsOn.value as Weekday,
   });
-  const who: Whose = whoPick ?? (parsed.private ? 'me' : remembered);
-  // A trailing "?" ("dinner fri?") always asks; otherwise asking is the default.
+  // A trailing "?" ("dinner fri?") asks your partner, so it can't be only yours.
+  const who: Whose =
+    whoPick ?? (parsed.private ? 'me' : parsed.ask && remembered === 'me' ? 'ours' : remembered);
   const ask = askPick ?? true;
   const date = dateOverride ?? parsed.date ?? preset.date ?? today.value;
   // "sat-sun", "dec 3-10": the last day, unless the day was picked by hand.
@@ -272,7 +275,7 @@ function QuickAdd({ preset }: { preset: QuickPreset }) {
     : !text.trim() && preset.placeholder
       ? preset.placeholder
       : '';
-  const proposing = who !== 'me' && (ask || parsed.ask);
+  const proposing = who !== 'me' && ask;
   const startAt = time ? `${date}T${time}` : date;
   const owner: Slot | 'both' = who === 'me' ? me : who === 'partner' ? p : 'both';
   const endAt = (minutes: number): string => {
@@ -296,7 +299,8 @@ function QuickAdd({ preset }: { preset: QuickPreset }) {
       clash = null;
     }
   }
-  const isPrivate = who === 'me' && (priv || parsed.private);
+  const priv = privPick ?? parsed.private;
+  const isPrivate = who === 'me' && priv;
 
   const submit = (e: Event) => {
     e.preventDefault();
@@ -396,7 +400,7 @@ function QuickAdd({ preset }: { preset: QuickPreset }) {
                   {clash}
                 </span>
               )}
-              {parsed.private && who === 'me' && (
+              {isPrivate && (
                 <span class="pchip">
                   <Icon name="lock" size={13} />
                   Private
@@ -482,14 +486,14 @@ function QuickAdd({ preset }: { preset: QuickPreset }) {
         </div>
         {who === 'me' ? (
           <Switch
-            checked={priv || parsed.private}
+            checked={priv}
             onChange={setPriv}
             label="Keep the details private"
             hint={`${nameOf(p)} sees “Busy” and nothing else.`}
           />
         ) : (
           <Switch
-            checked={ask || parsed.ask}
+            checked={ask}
             onChange={setAsk}
             label={`Ask ${nameOf(p)} first`}
             hint="It stays tentative until they say yes."
@@ -508,7 +512,8 @@ function QuickAdd({ preset }: { preset: QuickPreset }) {
               owner,
               all_day: !time,
               start: startAt,
-              end: endAt(60),
+              end: endAt(preset.minutes ?? 60),
+              ...(who === 'me' ? {} : { status: ask ? 'proposed' : 'confirmed' }),
               location: parsed.place,
               rrule: repeat || null,
               privacy: isPrivate ? 'busy' : 'full',
@@ -544,8 +549,11 @@ export function SuggestTime({ id }: { id: string }) {
   const [open, setOpen] = useState(false);
   const e = findEntry(id);
   const d = e?.rec.kind === 'event' ? e.rec.data : null;
-  const [date, setDate] = useState(d?.start.slice(0, 10) ?? today.value);
-  const [time, setTime] = useState(d && !d.all_day ? d.start.slice(11, 16) : '19:00');
+  // Shown and picked on this device's clock, whatever zone the plan is in.
+  const here = d ? hereTimes(d) : null;
+  const [date, setDate] = useState(here?.start.slice(0, 10) ?? today.value);
+  const [time, setTime] = useState(here && !d?.all_day ? here.start.slice(11, 16) : '19:00');
+  const [error, setError] = useState<string | null>(null);
   if (d?.status !== 'proposed' || d.proposed_by === viewer.value || d.rrule) return null;
   if (!open)
     return (
@@ -555,9 +563,10 @@ export function SuggestTime({ id }: { id: string }) {
     );
   const send = (ev: Event) => {
     ev.preventDefault();
-    if (!date) return;
+    if (!date) return setError('Choose a day.');
+    if (!d.all_day && !time) return setError('Choose a time.');
     const me = viewer.value;
-    const start = d.all_day ? date : `${date}T${time}`;
+    const start = d.all_day ? date : onPlanClock(`${date}T${time}`, d);
     const end = d.all_day
       ? addDays(date, Math.max(1, Math.round(wallMinutes(d.start, d.end) / 1440)))
       : addWallMinutes(start, wallMinutes(d.start, d.end));
@@ -598,14 +607,21 @@ export function SuggestTime({ id }: { id: string }) {
           </div>
         )}
       </div>
-      <ClashNote
-        start={d.all_day ? date : `${date}T${time}`}
-        end={d.all_day ? date : addWallMinutes(`${date}T${time}`, wallMinutes(d.start, d.end))}
-        allDay={d.all_day}
-        tz={d.tz}
-        owner={d.owner}
-        except={id}
-      />
+      {date && time && !d.all_day && (
+        <ClashNote
+          start={`${date}T${time}`}
+          end={addWallMinutes(`${date}T${time}`, wallMinutes(d.start, d.end))}
+          allDay={false}
+          tz={zone}
+          owner={d.owner}
+          except={id}
+        />
+      )}
+      {error && (
+        <p class="formerr" role="alert">
+          {error}
+        </p>
+      )}
       <div class="btnrow">
         <button class="btn primary" type="submit">
           Suggest it
@@ -725,7 +741,9 @@ function EventSheet({ id, occ }: { id: string; occ: string | null }) {
         <CloseButton onClose={close} />
       </div>
       <h2 id="sh-title">{e.title}</h2>
-      <p class="when">{day ? planWhen({ ...dayTimes(e, day), all_day: e.all_day }) : when}</p>
+      <p class="when">
+        {day ? planWhen({ ...dayTimes(e, day), all_day: e.all_day, tz: e.tz }) : when}
+      </p>
       {e.status !== 'declined' && (
         <ClashNote
           {...(day ? dayTimes(e, day) : e)}
@@ -789,9 +807,9 @@ function EventSheet({ id, occ }: { id: string; occ: string | null }) {
           >
             Can’t make it
           </button>
+          <SuggestTime id={id} />
         </div>
       )}
-      <SuggestTime id={id} />
       {proposed && e.proposed_by === me && (
         <p class="note">
           <Icon name="clock" size={15} />
@@ -835,8 +853,12 @@ function EventSheet({ id, occ }: { id: string; occ: string | null }) {
           onChange={(busy) => {
             const newId = setEventPrivacy(id, busy);
             sheet.value = { type: 'event', id: newId };
+            // Its checklist is a list of its own: going private doesn't hide it.
+            const open = busy && listsForPlan(newId).some((l) => !l.rec.data.private);
             toast(
-              busy ? `${nameOf(p)} now sees “Busy”.` : `${nameOf(p)} can see the details again.`,
+              busy
+                ? `${nameOf(p)} now sees “Busy”.${open ? ' The checklist is still shared.' : ''}`
+                : `${nameOf(p)} can see the details again.`,
             );
           }}
           label="Keep the details private"

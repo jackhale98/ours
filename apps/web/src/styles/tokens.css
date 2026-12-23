@@ -1,12 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * Design tokens: the single source of truth for colour, type and spacing.
- * Palette and type follow docs/prototype.html: one hue per person (A = blue,
- * B = rose) and "ours" as their mix. Changes from the prototype, made so text
- * meets WCAG 2.2 AA (4.5:1) and controls meet 3:1 in both themes:
- *   --faint      #899497 -> #626D70 (light), #768386 -> #869294 (dark)
- *   --control    new: borders of inputs, checkboxes, unassigned chips (3:1);
- *                --line-strong stays for decorative edges only.
+ * Design tokens: the single source of truth for colour, type and spacing
+ * (docs/adr/0017-two-inks.md). The page is printed in two inks, one per
+ * person; "ours" is the deep colour they make where they overprint, and the
+ * text colour is a shade of it. Text meets WCAG 2.2 AA (4.5:1) and controls
+ * 3:1 in both themes. --line and --line-strong are decorative edges only;
+ * anything you can operate uses --control.
  * Verify with: node scripts/check-contrast.mjs
  */
 
@@ -42,34 +41,35 @@
   --space-4: 16px;
   --space-5: 20px;
   --space-6: 24px;
-  --radius-sm: 12px;
-  --radius: 16px;
-  --radius-lg: 24px;
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius: 12px;
+  --radius-lg: 20px;
   --tap: 44px;
 
-  --paper: #f4f6f5;
+  --paper: #f3f4f6;
   --surface: #ffffff;
-  --sunk: #eaeeed;
-  --ink: #1b2427;
-  --muted: #5a676a;
-  --faint: #626d70;
-  --line: #dce2e1;
-  --line-strong: #b9c3c2;
-  --control: #869090;
-  --focus: #2b6e8c;
+  --sunk: #e6e9ee;
+  --ink: #1c1b2b;
+  --muted: #575b6b;
+  --faint: #606474;
+  --line: #d9dce4;
+  --line-strong: #b5bac7;
+  --control: #838899;
+  --focus: #0b659b;
 
-  --person-a: #2b6e8c;
-  --person-a-soft: #ddebf1;
-  --person-b: #b3486a;
-  --person-b-soft: #f6e2e9;
-  --ours: #6c5790;
-  --ours-soft: #ece7f3;
+  --person-a: #0b659b;
+  --person-a-soft: #d3e7f4;
+  --person-b: #c3325f;
+  --person-b-soft: #fbdce5;
+  --ours: #3c2f6b;
+  --ours-soft: #e2deef;
   /* Colours each person can pick (Privacy → Appearance); --person-a/b point at
      one of these at runtime. Checked by scripts/check-contrast.mjs. */
-  --pal-blue: #2b6e8c;
-  --pal-blue-soft: #ddebf1;
-  --pal-rose: #b3486a;
-  --pal-rose-soft: #f6e2e9;
+  --pal-blue: #0b659b;
+  --pal-blue-soft: #d3e7f4;
+  --pal-rose: #c3325f;
+  --pal-rose-soft: #fbdce5;
   --pal-teal: #1d7468;
   --pal-teal-soft: #d9efeb;
   --pal-green: #3f7232;
@@ -86,33 +86,35 @@
   --good: #2f7a57;
   --danger: #b23a3a;
   --on-accent: #ffffff;
-  --scrim: rgba(18, 26, 28, 0.38);
-  --shadow: rgba(20, 30, 32, 0.1);
+  /* How two inks mix where they overlap. */
+  --overprint: multiply;
+  --scrim: rgba(22, 20, 38, 0.42);
+  --shadow: rgba(28, 27, 43, 0.12);
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --paper: #111719;
-    --surface: #192124;
-    --sunk: #222b2e;
-    --ink: #e6eceb;
-    --muted: #a1adaf;
-    --faint: #869294;
-    --line: #2a3437;
-    --line-strong: #43504f;
-    --control: #606c6b;
-    --focus: #7db7d3;
-    --person-a: #7db7d3;
-    --person-a-soft: #1c323d;
-    --person-b: #e58eab;
-    --person-b-soft: #3a2230;
-    --ours: #b6a3d8;
-    --ours-soft: #29233a;
-    --pal-blue: #7db7d3;
-    --pal-blue-soft: #1c323d;
-    --pal-rose: #e58eab;
-    --pal-rose-soft: #3a2230;
+    --paper: #13141c;
+    --surface: #1c1e29;
+    --sunk: #272a38;
+    --ink: #eceaf3;
+    --muted: #abaebd;
+    --faint: #9396a7;
+    --line: #2f3242;
+    --line-strong: #4a4e62;
+    --control: #6d728a;
+    --focus: #73bdea;
+    --person-a: #73bdea;
+    --person-a-soft: #17344a;
+    --person-b: #f48dab;
+    --person-b-soft: #48202f;
+    --ours: #c3b4f0;
+    --ours-soft: #2e2a4a;
+    --pal-blue: #73bdea;
+    --pal-blue-soft: #17344a;
+    --pal-rose: #f48dab;
+    --pal-rose-soft: #48202f;
     --pal-teal: #6cc4b5;
     --pal-teal-soft: #173431;
     --pal-green: #93c584;
@@ -127,7 +129,8 @@
     --pal-brown-soft: #33261d;
     --good: #6fc39a;
     --danger: #ee8a8a;
-    --on-accent: #111719;
+    --on-accent: #13141c;
+    --overprint: screen;
     --scrim: rgba(0, 0, 0, 0.58);
     --shadow: rgba(0, 0, 0, 0.4);
     color-scheme: dark;
@@ -135,26 +138,26 @@
 }
 
 :root[data-theme="dark"] {
-  --paper: #111719;
-  --surface: #192124;
-  --sunk: #222b2e;
-  --ink: #e6eceb;
-  --muted: #a1adaf;
-  --faint: #869294;
-  --line: #2a3437;
-  --line-strong: #43504f;
-  --control: #606c6b;
-  --focus: #7db7d3;
-  --person-a: #7db7d3;
-  --person-a-soft: #1c323d;
-  --person-b: #e58eab;
-  --person-b-soft: #3a2230;
-  --ours: #b6a3d8;
-  --ours-soft: #29233a;
-  --pal-blue: #7db7d3;
-  --pal-blue-soft: #1c323d;
-  --pal-rose: #e58eab;
-  --pal-rose-soft: #3a2230;
+  --paper: #13141c;
+  --surface: #1c1e29;
+  --sunk: #272a38;
+  --ink: #eceaf3;
+  --muted: #abaebd;
+  --faint: #9396a7;
+  --line: #2f3242;
+  --line-strong: #4a4e62;
+  --control: #6d728a;
+  --focus: #73bdea;
+  --person-a: #73bdea;
+  --person-a-soft: #17344a;
+  --person-b: #f48dab;
+  --person-b-soft: #48202f;
+  --ours: #c3b4f0;
+  --ours-soft: #2e2a4a;
+  --pal-blue: #73bdea;
+  --pal-blue-soft: #17344a;
+  --pal-rose: #f48dab;
+  --pal-rose-soft: #48202f;
   --pal-teal: #6cc4b5;
   --pal-teal-soft: #173431;
   --pal-green: #93c584;
@@ -169,7 +172,8 @@
   --pal-brown-soft: #33261d;
   --good: #6fc39a;
   --danger: #ee8a8a;
-  --on-accent: #111719;
+  --on-accent: #13141c;
+  --overprint: screen;
   --scrim: rgba(0, 0, 0, 0.58);
   --shadow: rgba(0, 0, 0, 0.4);
   color-scheme: dark;

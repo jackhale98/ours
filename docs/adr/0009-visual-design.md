@@ -1,6 +1,6 @@
 # 0009. Visual design tokens and fonts
 
-- Status: Accepted
+- Status: Accepted. Palette and use of colour superseded by [0017](0017-two-inks.md)
 - Date: 2026-11-03
 
 ## Context

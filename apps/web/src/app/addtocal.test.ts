@@ -84,6 +84,17 @@ describe('add to my calendar', () => {
     );
   });
 
+  it('gives Android a repeat other calendars read the same way', () => {
+    const monthly = plan({
+      start: '2027-01-31T19:00',
+      end: '2027-01-31T20:00',
+      rrule: 'FREQ=MONTHLY',
+    });
+    const intent = androidIntent(eventFor('p1', monthly, { detail: 'title', day: null, now: 0 }));
+    // The last day of every month, not only the months with a 31st.
+    expect(decodeURIComponent(intent ?? '')).toContain('FREQ=MONTHLY;BYMONTHDAY=-1');
+  });
+
   it('tells phones apart', () => {
     expect(platform('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', 5)).toBe('ios');
     expect(platform('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 5)).toBe('ios'); // iPad

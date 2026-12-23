@@ -76,7 +76,8 @@
 main {
   min-width: 0;
   width: 100%;
-  max-width: 660px;
+  max-width: 720px;
+  margin-inline: auto;
   padding-block: 14px 160px;
   display: flex;
   flex-direction: column;
@@ -114,6 +115,7 @@ main:focus {
   }
 
   main {
+    margin-inline: 0;
     padding-block: 34px 64px;
     max-width: 1180px;
   }
@@ -155,7 +157,7 @@ main:focus {
   gap: 12px;
   min-height: 44px;
   padding: 0 12px;
-  border-radius: 12px;
+  border-radius: var(--radius-sm);
   font-weight: 600;
   color: var(--muted);
   text-decoration: none;
@@ -169,22 +171,11 @@ main:focus {
 .navbtn[aria-current="page"] {
   background: var(--surface);
   color: var(--ink);
-  box-shadow:
-    0 1px 0 var(--line),
-    0 1px 3px var(--shadow);
 }
 
 .rail .newbtn {
   margin-top: 14px;
   justify-content: space-between;
-}
-
-kbd {
-  font-family: var(--body);
-  font-size: 0.71875rem;
-  border: 1px solid currentColor;
-  border-radius: 5px;
-  padding: 0 5px;
 }
 
 .couple {
@@ -202,14 +193,12 @@ kbd {
 }
 
 .demo {
-  font-size: 0.6875rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: 0.75rem;
+  font-weight: 600;
   color: var(--muted);
-  border: 1px solid var(--control);
-  border-radius: 999px;
-  padding: 2px 8px;
+  background: var(--sunk);
+  border-radius: var(--radius-xs);
+  padding: 3px 8px;
   width: max-content;
 }
 
@@ -230,6 +219,16 @@ kbd {
 
 .pair {
   display: inline-flex;
+}
+
+/* The narrowest phones: the header's buttons come before the decoration. */
+@media (max-width: 359.98px) {
+  .mtop {
+    gap: 4px;
+  }
+  .mtop .pair {
+    display: none;
+  }
 }
 
 .av {
@@ -259,7 +258,7 @@ kbd {
 
 .vhead {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding-top: 6px;
@@ -270,19 +269,16 @@ kbd {
   align-items: center;
   gap: 6px;
   min-height: 44px;
-  font-size: 0.78125rem;
+  font-size: 0.8125rem;
   font-weight: 600;
-  color: var(--good);
-  padding: 0 12px;
-  border-radius: 999px;
-  background: var(--surface);
-  border: 1px solid var(--line);
+  color: var(--muted);
   white-space: nowrap;
   text-decoration: none;
 }
 
 .enc:hover {
-  border-color: var(--control);
+  color: var(--ink);
+  text-decoration: underline;
 }
 
 /* ---------- buttons ---------- */
@@ -345,6 +341,11 @@ kbd {
 .linkbtn:hover {
   color: var(--ink);
 }
+.linkbtn:has(> .ic) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 
 .linkbtn.danger {
   color: var(--danger);
@@ -369,7 +370,7 @@ kbd {
 
 .cd {
   display: flex;
-  gap: 8px;
+  gap: 0;
   width: max-content;
   list-style: none;
   margin: 0;
@@ -380,40 +381,53 @@ kbd {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 14px 8px 12px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface);
+  padding: 4px 18px 4px 0;
+  border-radius: var(--radius-xs);
 }
 
 .cd-n {
   font-family: var(--display);
-  font-size: 1.625rem;
-  font-weight: 600;
-  line-height: 1;
+  font-size: 2.5rem;
+  font-weight: 700;
+  line-height: 0.9;
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.05em;
+  color: var(--ours);
 }
 
 .cd-l {
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   color: var(--muted);
-  line-height: 1.25;
+  line-height: 1.3;
 }
 
 .cd-l b {
   color: var(--ink);
   font-weight: 600;
-  font-size: 0.8125rem;
+  font-size: 0.9375rem;
+}
+.cd-item:hover b {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 /* ---------- proposals ---------- */
 
-.ask,
+/* A question looks like the plan it's about: an outline, until you say yes. */
+.ask {
+  border: 2px dashed var(--ours);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 18px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .picked {
   background: var(--ours-soft);
-  border-radius: 18px;
-  padding: 18px;
+  border-radius: var(--radius);
+  padding: 18px 20px 20px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -422,6 +436,16 @@ kbd {
 .ask .eyebrow,
 .picked .eyebrow {
   color: var(--ours);
+}
+/* A note from one of you is on their colour. */
+.picked[data-own="a"] {
+  background: var(--person-a-soft);
+}
+.picked[data-own="b"] {
+  background: var(--person-b-soft);
+}
+.picked[data-own] .eyebrow {
+  color: var(--ink);
 }
 
 .ask-when,
@@ -432,13 +456,21 @@ kbd {
 }
 
 .ask-note {
-  font-size: 0.90625rem;
-  padding: 8px 12px;
-  background: var(--surface);
-  border-radius: 4px 14px 14px 14px;
+  font-size: 0.9375rem;
+  padding: 9px 14px;
+  background: var(--sunk);
+  border-radius: 3px 16px 16px 16px;
   width: fit-content;
   max-width: 100%;
-  margin-top: 4px;
+  margin-top: 8px;
+}
+/* In the ink of whoever wrote it. */
+.ask-note[data-own="a"] {
+  background: var(--person-a-soft);
+}
+
+.ask-note[data-own="b"] {
+  background: var(--person-b-soft);
 }
 
 .ask-actions,
@@ -451,7 +483,16 @@ kbd {
 
 .ask-actions,
 .picked .pickrow {
-  margin-top: 8px;
+  margin-top: 10px;
+}
+.ask-actions .btn.ghost {
+  padding-inline: 8px;
+}
+/* On phones they wrap to their own line: line up with the words above. */
+@media (max-width: 599.98px) {
+  .ask-actions .btn.ghost {
+    margin-inline-start: -8px;
+  }
 }
 
 /* ---------- agenda ---------- */
@@ -462,19 +503,15 @@ kbd {
 }
 
 .wk {
-  font-size: 0.9375rem;
-  font-family: var(--body);
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--muted);
-  padding: 26px 0 8px;
+  font-size: 1.1875rem;
+  line-height: 1.2;
+  padding: 34px 0 12px;
 }
 
 .day {
   display: grid;
-  grid-template-columns: 46px minmax(0, 1fr);
-  gap: 12px;
+  grid-template-columns: 48px minmax(0, 1fr);
+  gap: 14px;
   padding-block: 12px;
   border-top: 1px solid var(--line);
 }
@@ -482,34 +519,33 @@ kbd {
 .dhead {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  padding-top: 4px;
+  align-items: flex-start;
+  gap: 0;
+  padding-top: 7px;
 }
 
 .dow {
-  font-size: 0.6875rem;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
+  font-size: 0.8125rem;
   color: var(--muted);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .dnum {
   font-family: var(--display);
-  font-size: 1.3125rem;
-  font-weight: 600;
-  width: 36px;
-  height: 36px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
+  font-size: 1.875rem;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.04em;
   font-variant-numeric: tabular-nums;
 }
 
 .today .dnum {
-  background: var(--ink);
-  color: var(--paper);
+  color: var(--ink);
+}
+/* The other days step back so today's number is the one you see. */
+.day:not(.today) .dnum {
+  color: var(--muted);
+  font-weight: 600;
 }
 
 .today .dow {
@@ -519,40 +555,120 @@ kbd {
 .dlist {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 4px;
   min-width: 0;
 }
 
 .ev {
   display: grid;
-  grid-template-columns: 62px 22px minmax(0, 1fr);
-  align-items: start;
-  gap: 4px;
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: stretch;
+  gap: 8px;
   text-align: left;
   min-height: 44px;
-  padding: 8px 10px;
-  margin-inline: -10px;
-  border-radius: 12px;
-  width: calc(100% + 20px);
-  transition: background 0.15s;
+  border-radius: var(--radius-xs);
+  width: 100%;
 }
 
 .ev:hover {
-  background: var(--surface);
+  filter: none;
 }
 
 .ev-time {
   font-size: 0.8125rem;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
-  padding-top: 2px;
-  line-height: 1.25;
+  padding-top: 10px;
+  line-height: 1.3;
 }
 
 .ev-time .to {
   display: block;
   color: var(--faint);
   font-size: 0.75rem;
+}
+/*
+ * A plan is a block printed in its owner's ink (docs/adr/0017-two-inks.md):
+ * a tint for one person's plan, solid overprint for one you share. Not agreed
+ * yet: an outline with no ink. Details kept private: hatched. The marker
+ * inside says the same with its shape.
+ */
+.blk {
+  --blk-muted: var(--muted);
+  background: var(--own-soft);
+  color: var(--ink);
+  border: 1.5px solid transparent;
+  border-radius: var(--radius-xs);
+}
+
+.blk[data-own="a"] {
+  --own: var(--person-a);
+  --own-soft: var(--person-a-soft);
+}
+
+.blk[data-own="b"] {
+  --own: var(--person-b);
+  --own-soft: var(--person-b-soft);
+}
+
+.blk[data-own="both"] {
+  --own: var(--ours);
+  --own-soft: var(--ours);
+  --blk-muted: color-mix(in srgb, var(--on-accent) 86%, var(--ours));
+  color: var(--on-accent);
+}
+
+/* On solid ink the two marks are knocked out of it. */
+.blk[data-own="both"]:not(.open):not(.masked) .mk i {
+  --c: var(--on-accent);
+  mix-blend-mode: normal;
+  opacity: 0.72;
+}
+
+.blk.open {
+  --blk-muted: var(--muted);
+  background: transparent;
+  border: 1.5px dashed var(--own);
+  color: var(--ink);
+}
+
+.blk.masked {
+  --blk-muted: var(--muted);
+  color: var(--ink);
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--own-soft) 0 5px,
+    color-mix(in srgb, var(--own-soft) 45%, var(--surface)) 5px 10px
+  );
+}
+
+.blk[data-own="both"].masked {
+  --own-soft: var(--ours-soft);
+}
+
+/* Imported and marked free: it's there to know about, it doesn't take the time. */
+.blk.light {
+  background: transparent;
+  border-color: var(--line-strong);
+}
+
+.ev-block {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 2px;
+  padding: 8px 12px 8px 8px;
+  transition: box-shadow 0.12s;
+}
+
+.ev:hover .ev-block,
+.wg-ev:hover,
+.wg-chip:hover {
+  box-shadow: inset 0 0 0 1.5px var(--own);
+}
+
+.ev:hover .ev-block[data-own="both"],
+.wg-ev[data-own="both"]:hover {
+  box-shadow: 0 0 0 1.5px var(--ours);
 }
 
 .ev-body {
@@ -568,10 +684,10 @@ kbd {
 .ev-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 3px 10px;
-  font-size: 0.78125rem;
-  color: var(--muted);
-  margin-top: 2px;
+  gap: 2px 12px;
+  font-size: 0.8125rem;
+  color: var(--blk-muted);
+  margin-top: 1px;
 }
 
 .ev-meta > span {
@@ -586,32 +702,26 @@ kbd {
 }
 
 .is-masked .ev-title {
-  color: var(--muted);
   font-weight: 500;
 }
 
 .tag {
-  font-size: 0.65625rem;
+  font-size: 0.75rem;
   font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--ours);
-  border: 1px solid currentColor;
-  padding: 0 6px;
-  border-radius: 999px;
-  line-height: 16px;
+  color: inherit;
 }
 
 .nothing {
   color: var(--faint);
   font-size: 0.875rem;
-  padding: 8px 0;
+  padding: 11px 0;
 }
 
 /* Ownership markers: shape as well as colour. */
 .mk {
   position: relative;
-  width: 22px;
+  isolation: isolate;
+  width: 24px;
   height: 14px;
   flex: none;
   margin-top: 4px;
@@ -619,10 +729,10 @@ kbd {
 
 .mk i {
   position: absolute;
-  top: 2px;
-  left: 3px;
-  width: 10px;
-  height: 10px;
+  top: 1px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
   background: var(--c);
 }
@@ -648,13 +758,14 @@ kbd {
 
 .mk-ours i.b {
   left: 9px;
-  opacity: 0.85;
+  mix-blend-mode: var(--overprint);
 }
 
 .mk.dash i {
   background: transparent;
   border: 2px solid var(--c);
   opacity: 1;
+  mix-blend-mode: normal;
 }
 
 .mk.busy i {
@@ -665,23 +776,18 @@ kbd {
 .free {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
   min-height: 44px;
   text-align: left;
-  padding: 8px 12px 8px 8px;
-  margin-top: 4px;
-  border: 1.5px dashed var(--control);
-  border-radius: 12px;
+  padding: 6px 12px 6px 8px;
+  border-radius: var(--radius-xs);
   color: var(--muted);
-  font-size: 0.84375rem;
-  transition:
-    border-color 0.15s,
-    color 0.15s;
+  font-size: 0.875rem;
 }
 
 .free:hover {
-  border-color: var(--ours);
+  background: var(--ours-soft);
   color: var(--ink);
 }
 
@@ -694,6 +800,9 @@ kbd {
   font-weight: 700;
   color: var(--ours);
   white-space: nowrap;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
 }
 
 .more {
@@ -787,6 +896,9 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  padding: 12px 18px 18px;
+  border-radius: var(--radius);
+  background: var(--surface);
 }
 
 .additem {
@@ -1067,10 +1179,9 @@ textarea.txt {
 }
 
 .step {
-  border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: var(--radius);
   background: var(--surface);
-  padding: 14px 16px;
+  padding: 16px 18px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -1112,50 +1223,6 @@ textarea.txt {
 
 .step.ok h2 {
   color: var(--muted);
-}
-
-.stats {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.stat {
-  background: var(--sunk);
-  border: 1px solid transparent;
-  border-radius: 12px;
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  text-align: left;
-  min-height: var(--tap);
-}
-
-button.stat:hover {
-  border-color: var(--line-strong);
-}
-
-.stat[aria-pressed="true"] {
-  background: var(--surface);
-  border-color: var(--ink);
-}
-
-.stat b {
-  font-family: var(--display);
-  font-size: 1.625rem;
-  font-weight: 600;
-  line-height: 1.05;
-  font-variant-numeric: tabular-nums;
-}
-
-.stat span {
-  font-size: 0.78125rem;
-  color: var(--muted);
-  display: flex;
-  align-items: center;
-  gap: 5px;
 }
 
 .dot {
@@ -1345,6 +1412,22 @@ button.stat:hover {
   gap: 2px;
 }
 
+/* A box to tick beside a sentence. */
+.chkline {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding-block: 8px;
+  cursor: pointer;
+}
+.chkline input {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin: 1px 0 0;
+  accent-color: var(--ours);
+}
+
 .addcal summary {
   cursor: pointer;
   min-height: 44px;
@@ -1387,7 +1470,7 @@ button.stat:hover {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   background: var(--sunk);
-  border-radius: 13px;
+  border-radius: var(--radius-sm);
   padding: 3px;
   gap: 3px;
 }
@@ -1398,7 +1481,7 @@ button.stat:hover {
 
 .seg button {
   min-height: 44px;
-  border-radius: 10px;
+  border-radius: 7px;
   font-weight: 600;
   font-size: 0.875rem;
   color: var(--muted);
@@ -1416,7 +1499,7 @@ button.stat:hover {
 .seg button[aria-pressed="true"] {
   background: var(--surface);
   color: var(--ink);
-  box-shadow: 0 1px 3px var(--shadow);
+  box-shadow: 0 1px 2px var(--shadow);
 }
 
 .sw {
@@ -1531,21 +1614,29 @@ button.stat:hover {
   position: fixed;
   z-index: 21;
   right: calc(max(16px, env(safe-area-inset-right, 0px)) + 2px);
-  bottom: calc(80px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(76px + env(safe-area-inset-bottom, 0px));
   width: 58px;
   height: 58px;
-  border-radius: 20px;
+  border-radius: 50%;
   background: var(--ink);
   color: var(--paper);
   display: grid;
   place-items: center;
-  box-shadow:
-    0 8px 24px var(--shadow),
-    0 2px 6px var(--shadow);
+  box-shadow: 0 6px 18px var(--shadow);
 }
 
 .fab:active {
   transform: scale(0.96);
+}
+/* Pages where a new plan isn't the next thing to do keep their corner clear. */
+.shell:has(main.v-start) ~ .fab,
+.shell:has(main.v-settings) ~ .fab,
+.shell:has(main.v-search) ~ .fab {
+  display: none;
+}
+/* Not signed in yet: no pair to show. */
+main.v-start .mtop .pair {
+  display: none;
 }
 
 /* ---------- sheet (native <dialog>) ---------- */
@@ -1603,10 +1694,9 @@ dialog.sheet::backdrop {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.8125rem;
-  font-weight: 700;
+  font-size: 0.875rem;
+  font-weight: 600;
   color: var(--muted);
-  letter-spacing: 0.02em;
 }
 
 .owner .mk {
@@ -1771,6 +1861,23 @@ dialog.sheet::backdrop {
   }
 }
 
+/* Over a sheet on a phone: just above the sheet's own buttons. */
+@media (max-width: 879.98px) {
+  .toast-host.in-sheet {
+    bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+  }
+}
+/* Can't be undone. */
+.btn.danger {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+/* The second tap of two: the words change, the row doesn't jump. */
+.tap-again {
+  flex: none;
+  white-space: nowrap;
+}
+
 @keyframes up {
   from {
     transform: translateY(24px);
@@ -1823,12 +1930,21 @@ dialog.sheet::backdrop {
   align-items: flex-start;
   margin: 0 0 16px;
   padding: 12px 14px;
-  border: 1px solid var(--line-strong);
-  border-left: 4px solid var(--ours);
   border-radius: var(--radius-sm);
-  background: var(--surface);
+  background: var(--ours-soft);
   color: var(--ink);
   font-size: 0.875rem;
+}
+/* Something needs doing about a change: louder than news about keys. */
+.keybanner.problem {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 2px var(--danger);
+}
+.keybanner.problem svg {
+  color: var(--danger);
+}
+.keybanner p {
+  margin: 0 0 4px;
 }
 .keybanner svg {
   flex: none;
@@ -1854,7 +1970,7 @@ dialog.sheet::backdrop {
 
 .viewsw {
   grid-template-columns: repeat(3, 1fr);
-  margin: 4px 0 16px;
+  margin: 0;
   max-width: 360px;
 }
 
@@ -1866,7 +1982,8 @@ dialog.sheet::backdrop {
   margin-bottom: 12px;
 }
 .ptitle {
-  font-size: 1.1875rem;
+  font-size: 1.5rem;
+  line-height: 1.1;
   margin: 0;
 }
 .pnav {
@@ -1885,9 +2002,8 @@ dialog.sheet::backdrop {
   gap: 8px;
   width: 100%;
   min-height: var(--tap);
-  padding: 8px 12px;
-  margin-bottom: 12px;
-  border: 1px solid var(--line-strong);
+  padding: 8px 14px 8px 10px;
+  border: 1.5px dashed var(--ours);
   border-radius: var(--radius-sm);
   background: var(--surface);
   text-align: left;
@@ -1906,7 +2022,7 @@ dialog.sheet::backdrop {
   margin-top: 0;
 }
 .cal-marks .mk-ours {
-  width: 20px;
+  width: 23px;
 }
 .cal-more {
   font-size: 0.6875rem;
@@ -1952,13 +2068,12 @@ dialog.sheet::backdrop {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 2px;
+  gap: 3px;
   width: 100%;
   /* Fixed height: months never change the grid's size (6 weeks, always). */
   height: 64px;
-  padding: 4px 4px 8px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  padding: 5px 5px 8px;
+  border-radius: 4px;
   background: var(--surface);
   text-align: left;
   overflow: hidden;
@@ -1985,7 +2100,6 @@ dialog.sheet::backdrop {
 }
 .mcell.out {
   background: transparent;
-  border-style: dashed;
 }
 .mcell.out .mnum {
   color: var(--faint);
@@ -1993,12 +2107,15 @@ dialog.sheet::backdrop {
 .mcell.today .mnum {
   background: var(--ink);
   color: var(--paper);
-  border-radius: 999px;
+  border-radius: var(--radius-xs);
   padding: 0 6px;
+  margin: -1px 0 0 -2px;
 }
 .mcell.sel {
-  border: 2px solid var(--focus);
-  padding: 3px 3px 7px;
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+.mcell:hover:not(.sel) {
+  box-shadow: inset 0 0 0 1px var(--control);
 }
 .mnum {
   display: inline-flex;
@@ -2025,17 +2142,32 @@ dialog.sheet::backdrop {
 .mtitles .mtitle {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   min-width: 0;
+  padding: 1px 4px 1px 1px;
+  border-width: 1px;
+  border-radius: 4px;
+  font-weight: 600;
 }
 .mtitles .mtitle .mk {
   margin-top: 0;
-  transform: scale(0.8);
-  transform-origin: left center;
-  width: 18px;
+  width: 12px;
+  height: 10px;
+}
+.mtitles .mk i {
+  top: 1px;
+  left: 1px;
+  width: 8px;
+  height: 8px;
+}
+.mtitles .mk-ours i.b {
+  left: 6px;
+}
+.mtitles .mk.dash i {
+  border-width: 1.5px;
 }
 .mtitles .mtitle .mk-ours {
-  width: 20px;
+  width: 16px;
 }
 /* Both free this evening: a hollow ring (shape, not colour). */
 .mfree {
@@ -2070,20 +2202,18 @@ dialog.sheet::backdrop {
   flex-direction: column;
   align-items: center;
   gap: 2px;
-  min-height: 64px;
-  padding: 6px 2px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
+  min-height: 68px;
+  padding: 7px 2px;
+  border-radius: var(--radius-sm);
   background: var(--surface);
 }
 .wday[aria-pressed="true"] {
-  border: 2px solid var(--focus);
-  padding: 5px 1px;
+  box-shadow: inset 0 0 0 2px var(--ink);
 }
 .wday.today .wnum {
   background: var(--ink);
   color: var(--paper);
-  border-radius: 999px;
+  border-radius: var(--radius-xs);
   padding: 0 6px;
 }
 .wdow {
@@ -2100,7 +2230,6 @@ dialog.sheet::backdrop {
 
 /* Week: wide screens */
 .wgrid {
-  border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
   overflow: hidden;
@@ -2133,6 +2262,24 @@ dialog.sheet::backdrop {
 .wg-day.today {
   color: var(--ink);
 }
+.wg-day.today .wg-n {
+  background: var(--ink);
+  color: var(--paper);
+  border-radius: var(--radius-xs);
+  padding: 1px 6px;
+  font-weight: 700;
+}
+.wg-head .wg-n {
+  padding-block: 1px;
+  border: 0;
+  color: inherit;
+}
+.wg-head .wg-day:not(.today) .wg-n {
+  padding: 0;
+}
+.wg-head .wg-day.today .wg-n {
+  color: var(--paper);
+}
 .wg-head b {
   color: var(--ink);
 }
@@ -2157,10 +2304,9 @@ dialog.sheet::backdrop {
   align-items: center;
   gap: 2px;
   min-height: 24px;
-  padding: 2px 4px;
-  border-radius: 6px;
-  background: var(--sunk);
+  padding: 2px 6px 2px 3px;
   font-size: 0.75rem;
+  font-weight: 600;
   text-align: left;
   overflow: hidden;
 }
@@ -2168,9 +2314,6 @@ dialog.sheet::backdrop {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.wg-chip.away {
-  outline: 1px dashed var(--line-strong);
 }
 .wg-chip .mk {
   margin-top: 0;
@@ -2183,6 +2326,10 @@ dialog.sheet::backdrop {
   padding: 0 6px;
   transform: translateY(-6px);
 }
+/* The first hour sits just under the line instead of across it. */
+.wg-hours span:first-child {
+  transform: translateY(2px);
+}
 .wg-col {
   position: relative;
   border-left: 1px solid var(--line);
@@ -2191,18 +2338,17 @@ dialog.sheet::backdrop {
   cursor: copy;
 }
 .wg-col.today {
-  background-color: color-mix(in srgb, var(--focus) 5%, transparent);
+  background-color: color-mix(in srgb, var(--ink) 3%, transparent);
 }
 .wg-free {
   position: absolute;
   left: 0;
   right: 0;
-  padding: 4px;
-  font-size: 0.6875rem;
-  font-weight: 700;
+  padding: 5px 7px;
+  font-size: 0.75rem;
+  font-weight: 600;
   color: var(--ours);
-  border-left: 3px solid var(--ours);
-  background: color-mix(in srgb, var(--ours) 8%, transparent);
+  background: var(--ours-soft);
   pointer-events: none;
 }
 .wg-ev {
@@ -2210,38 +2356,37 @@ dialog.sheet::backdrop {
   display: flex;
   flex-wrap: wrap;
   align-content: flex-start;
-  gap: 0 2px;
-  padding: 2px 4px;
-  border: 1px solid var(--line-strong);
-  border-radius: 6px;
-  background: var(--surface);
-  box-shadow: 0 1px 2px var(--shadow);
+  gap: 0 3px;
+  padding: 3px 5px 3px 3px;
+  /* A gap of page around each block, so neighbours never touch. */
+  outline: 1px solid var(--surface);
   font-size: 0.75rem;
-  line-height: 1.2;
+  line-height: 1.25;
   text-align: left;
   overflow: hidden;
   cursor: pointer;
 }
 .wg-ev.tentative {
-  border-style: dashed;
-}
-.wg-ev.is-masked {
-  background: repeating-linear-gradient(45deg, var(--sunk) 0 4px, var(--surface) 4px 8px);
+  background: var(--surface);
 }
 .wg-ev .mk {
   margin-top: 0;
-  width: 16px;
+  width: 15px;
+}
+.wg-ev .mk-ours {
+  width: 23px;
 }
 .wg-t {
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: calc(100% - 20px);
+  max-width: calc(100% - 26px);
 }
 .wg-time {
   flex-basis: 100%;
-  color: var(--muted);
+  padding-left: 3px;
+  color: var(--blk-muted);
   font-size: 0.6875rem;
 }
 .wg-hidden {
@@ -2289,9 +2434,8 @@ button.cd-item {
   text-align: left;
 }
 .cd-add {
-  border-style: dashed;
   color: var(--muted);
-  max-width: 220px;
+  max-width: 240px;
 }
 
 /* Full plan form */
@@ -2412,10 +2556,13 @@ button.cd-item {
 }
 .vhead.compact .viewsw {
   margin: 0;
-  flex: 1;
+  flex: 0 1 360px;
+}
+.vhead.compact .fbtn {
+  margin-right: auto;
 }
 @media (max-width: 879.98px) {
-  .vhead.compact .enc-t {
+  .vhead .enc-t {
     display: none;
   }
   .vhead.compact .enc {
@@ -2660,8 +2807,7 @@ fieldset.reminders > legend {
     position: sticky;
     top: 24px;
     padding: 16px;
-    border: 1px solid var(--line);
-    border-radius: 16px;
+    border-radius: var(--radius);
     background: var(--surface);
   }
   .month.wide .mcell {
@@ -2703,14 +2849,36 @@ fieldset.reminders > legend {
     background: transparent;
     font-size: 0.9375rem;
   }
+  /* Views across lists read as rows too, above the lists themselves. */
+  .ltabs-col .xviews {
+    flex-direction: column;
+    gap: 0;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--line);
+  }
+  .ltabs-col .xviews .chip {
+    justify-content: space-between;
+    min-height: 40px;
+    padding: 0 14px;
+    border-color: transparent;
+    border-radius: var(--radius-sm);
+    color: var(--muted);
+  }
+  .ltabs-col .xviews .chip:hover {
+    background: var(--sunk);
+    color: var(--ink);
+  }
+  .ltabs-col .xviews .chip[aria-pressed="true"] {
+    background: var(--surface);
+    border-color: transparent;
+    color: var(--ink);
+  }
   .lists-layout .ltab:hover {
     background: var(--sunk);
   }
   .lists-layout .ltab[aria-pressed="true"] {
     background: var(--surface);
     color: var(--ink);
-    border-color: var(--line);
-    box-shadow: 0 1px 3px var(--shadow);
   }
   .lists-layout .ltab .n {
     margin-left: auto;
@@ -2748,7 +2916,7 @@ fieldset.reminders > legend {
   padding: 0 6px;
   border-radius: 999px;
   background: var(--ours);
-  color: var(--paper);
+  color: var(--on-accent);
   font-size: 0.75rem;
   font-weight: 700;
   display: inline-grid;
@@ -2780,9 +2948,6 @@ fieldset.reminders > legend {
 .mtop .wo-top {
   margin-left: 0;
 }
-.mtop .demo {
-  margin-left: auto;
-}
 .wo-card {
   gap: 8px;
 }
@@ -2790,6 +2955,10 @@ fieldset.reminders > legend {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+.wo-card .eyebrow .mk,
+.needs .mk {
+  margin-top: 0;
 }
 .wo-card .eyebrow.late {
   color: var(--danger);
@@ -2843,7 +3012,6 @@ fieldset.reminders > legend {
 }
 .wo-row[aria-current="step"] {
   background: var(--surface);
-  box-shadow: 0 1px 3px var(--shadow);
 }
 .wo-done {
   display: flex;
@@ -2932,7 +3100,15 @@ fieldset.reminders > legend {
 
 .navbtn kbd {
   margin-left: auto;
+  font-size: 0.75rem;
+  background: none;
   color: var(--muted);
+}
+.newbtn kbd {
+  font-size: 0.75rem;
+  background: none;
+  border-color: currentColor;
+  color: inherit;
 }
 .find-form {
   position: relative;
@@ -2984,9 +3160,13 @@ fieldset.reminders > legend {
 .find-row:hover {
   background: var(--sunk);
 }
+/* A plan that's gone: nothing to open. */
+.find-row.still:hover {
+  background: none;
+}
 /* "New from …": the partner's changes since this device last looked. */
 .news {
-  margin-bottom: 14px;
+  margin-bottom: 0;
 }
 .news-head {
   display: flex;
@@ -2994,10 +3174,17 @@ fieldset.reminders > legend {
   justify-content: space-between;
   gap: 12px;
 }
+@media (min-width: 880px) {
+  .news:not(.shut) .find-group ul {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    margin: 0 -10px -8px;
+  }
+}
 /* Over the week and month grids: one line until opened, so the grid keeps its height. */
 .news.shut {
   padding-block: 6px;
-  margin-bottom: 6px;
+  margin-bottom: 0;
 }
 .news.shut .news-head h2 {
   margin: 0;
@@ -3256,7 +3443,7 @@ fieldset.reminders > legend {
   align-self: flex-start;
   margin: 4px 0 12px;
 }
-.addcal {
+.tocal {
   display: grid;
   gap: 8px;
   margin: 4px 0 16px;
@@ -3265,13 +3452,13 @@ fieldset.reminders > legend {
   border-radius: var(--radius-sm);
   min-width: 0;
 }
-.addcal legend {
+.tocal legend {
   padding: 0 4px;
 }
-.addcal .chips {
+.tocal .chips {
   margin: 0;
 }
-.addcal .chip {
+.tocal .chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -3286,11 +3473,11 @@ fieldset.reminders > legend {
   cursor: pointer;
 }
 .addcal-opt input,
-.addcal .chip input {
+.tocal .chip input {
   accent-color: var(--ours);
   margin-top: 3px;
 }
-.addcal p {
+.tocal p {
   margin: 0;
 }
 
@@ -3408,6 +3595,33 @@ fieldset.reminders > legend {
 .additem.with-section .sec {
   flex: 0 0 120px;
   min-width: 0;
+}
+@media (max-width: 479.98px) {
+  .additem.with-section {
+    flex-wrap: wrap;
+  }
+  .additem.with-section .txt:first-child {
+    flex: 1 0 100%;
+  }
+  .additem.with-section .sec {
+    flex: 1 1 0;
+  }
+}
+/* Phones: the words you type get the width. */
+@media (max-width: 599.98px) {
+  .additem.with-section .sec {
+    padding-inline: 10px;
+  }
+  .additem.with-section .btn {
+    padding: 0 14px;
+  }
+  .additem.with-section .add-t {
+    display: none;
+  }
+}
+.it-bell {
+  margin-inline-start: 5px;
+  vertical-align: -2px;
 }
 .typepick .tp {
   position: relative;
@@ -3777,7 +3991,7 @@ body:has(.bulkbar) .fab {
   top: 0;
   z-index: 4;
   padding-block: 6px;
-  background: var(--paper);
+  background: var(--surface);
 }
 .additem-wrap .additem {
   margin-block: 0;
@@ -3843,7 +4057,8 @@ body:has(.bulkbar) .fab {
   justify-content: center;
 }
 .suggest {
-  margin-top: 10px;
+  flex: 1 0 100%;
+  margin-top: 6px;
 }
 /* Keyboard shortcuts sheet (review 0009, P-14). */
 .kbd-list {
@@ -3864,10 +4079,11 @@ kbd {
   display: inline-block;
   padding: 2px 6px;
   border: 1px solid var(--control);
-  border-radius: 6px;
+  border-radius: var(--radius-xs);
   font: inherit;
   font-size: 0.875rem;
   background: var(--surface);
+  color: var(--ink);
 }
 .tzpick > summary {
   cursor: pointer;
@@ -3909,8 +4125,6 @@ kbd {
   border-end-start-radius: 0;
 }
 .mtitles .mspan {
-  background: var(--sunk);
-  border-radius: 4px;
   padding-inline: 2px;
 }
 .mtitles .mspan.cont {
@@ -3920,6 +4134,8 @@ kbd {
   padding-inline-start: 8px;
 }
 .mtitles .mspan.more {
+  align-self: stretch;
+  margin-top: 0;
   border-start-end-radius: 0;
   border-end-end-radius: 0;
   margin-inline-end: -6px;
@@ -3934,7 +4150,7 @@ kbd {
   gap: 12px;
 }
 .vswitch-row > :first-child {
-  flex: 1;
+  flex: 0 1 360px;
   min-width: 0;
 }
 .fbtn {
@@ -3945,7 +4161,7 @@ kbd {
 }
 .vfilters {
   flex-wrap: wrap;
-  margin-block: 4px 10px;
+  margin-block: 0;
 }
 /* Phone month cells: one quiet row of markers, never wrapping. */
 .month-wrap.phone .cal-marks {
@@ -3956,12 +4172,19 @@ kbd {
   min-height: 12px;
 }
 .month-wrap.phone .cal-marks .mk {
-  width: 12px;
-  transform: scale(0.8);
-  transform-origin: left center;
+  width: 11px;
+  height: 12px;
+}
+.month-wrap.phone .cal-marks .mk i {
+  left: 0;
+  width: 10px;
+  height: 10px;
+}
+.month-wrap.phone .cal-marks .mk-ours i.b {
+  left: 6px;
 }
 .month-wrap.phone .cal-marks .mk-ours {
-  width: 15px;
+  width: 17px;
 }
 .month-wrap.phone .cal-more {
   font-size: 0.625rem;
@@ -4140,6 +4363,16 @@ dialog.sheet {
   border-color: var(--ink);
   color: var(--paper);
 }
+/* Phones: every part of Settings in view, over two rows. */
+@media (max-width: 599.98px) {
+  .subtabs {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+  .subtabs .chip {
+    padding: 0 14px;
+  }
+}
 /* Quick add: examples to tap, and what it understands. */
 .typehelp {
   display: flex;
@@ -4183,4 +4416,129 @@ dialog.sheet {
   .lfind-btn {
     display: none;
   }
+}
+
+/* A question in place, before something you can't take back. */
+.confirm {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px 16px 16px;
+  border: 2px solid var(--danger);
+  border-radius: var(--radius-sm);
+}
+
+/*
+ * Check-in: your plans, theirs, and the ones you share, as two circles. The
+ * middle count sits where they overlap. --d is a circle, --o the overlap.
+ */
+.stats {
+  --d: min(180px, 45vw);
+  --o: calc(var(--d) * 0.42);
+  position: relative;
+  display: block;
+  width: calc(var(--d) * 2 - var(--o));
+  height: var(--d);
+  margin-inline: auto;
+  color: var(--on-accent);
+}
+
+.stat {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  width: calc(var(--d) - var(--o));
+  padding: 0;
+  border: 0;
+  background: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.stat::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  width: var(--d);
+  height: var(--d);
+  border-radius: 50%;
+}
+
+.stats {
+  isolation: isolate;
+}
+
+.stat:nth-child(1) {
+  left: 0;
+}
+
+.stat:nth-child(1)::before {
+  left: 0;
+  background: var(--person-a);
+}
+
+.stat:nth-child(2) {
+  right: 0;
+}
+
+.stat:nth-child(2)::before {
+  right: 0;
+  background: var(--person-b);
+}
+
+.stat:nth-child(3) {
+  left: calc(var(--d) - var(--o));
+  width: var(--o);
+}
+
+/* The second circle again, cut to the part inside the first. */
+.stat:nth-child(3)::before {
+  left: 0;
+  background: var(--ours);
+  clip-path: circle(calc(var(--d) / 2) at calc(var(--o) - var(--d) / 2) 50%);
+}
+
+.stat b {
+  font-family: var(--display);
+  font-size: 2.25rem;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat span {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: inherit;
+}
+
+/* The narrowest phones: "Together" has to fit inside the overlap. */
+@media (max-width: 359.98px) {
+  .stats {
+    --o: calc(var(--d) * 0.47);
+  }
+  .stat span {
+    font-size: 0.75rem;
+  }
+}
+
+.stat .mk {
+  display: none;
+}
+
+button.stat:hover span,
+.stat[aria-pressed="true"] span {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+
+.stat[aria-pressed="true"] {
+  background: none;
 }

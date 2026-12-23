@@ -16,7 +16,7 @@
  * The copy is outside Ours' encryption and doesn't follow later changes; the
  * panel says so.
  */
-import { type IcsExportEvent, writeIcs } from '@ours/core/ics';
+import { type IcsExportEvent, icsRRule, writeIcs } from '@ours/core/ics';
 import type { EventData } from '@ours/core/schema';
 import { isValidRRule, toInstant } from '@ours/core/time';
 import { useState } from 'preact/hooks';
@@ -85,7 +85,7 @@ export function androidIntent(ev: IcsExportEvent): string | null {
     `B.allDay=${ev.allDay}`,
     ev.location ? `S.eventLocation=${enc(ev.location)}` : '',
     ev.description ? `S.description=${enc(ev.description)}` : '',
-    ev.rrule ? `S.rrule=${enc(ev.rrule)}` : '',
+    ev.rrule ? `S.rrule=${enc(icsRRule(ev.rrule, ev))}` : '',
     ev.tz ? `S.eventTimezone=${enc(ev.tz)}` : '',
   ].filter(Boolean);
   return `intent:#Intent;action=android.intent.action.INSERT;type=vnd.android.cursor.item/event;${extras.join(';')};end`;
@@ -181,7 +181,7 @@ export function AddToCalendar({ id, e, day }: { id: string; e: EventData; day: s
       </button>
     );
   return (
-    <fieldset class="addcal">
+    <fieldset class="tocal">
       <legend class="eyebrow">Add to my calendar</legend>
       {day && (
         <div class="chips" role="radiogroup" aria-label="Which days">

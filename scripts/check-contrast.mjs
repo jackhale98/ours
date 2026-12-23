@@ -50,6 +50,8 @@ const pairs = [
   ['ours', 'paper', TEXT],
   ['ours', 'surface', TEXT],
   ['ours', 'ours-soft', TEXT],
+  ['ink', 'ours-soft', TEXT],
+  ['muted', 'ours-soft', TEXT],
   ['good', 'surface', TEXT],
   ['good', 'paper', TEXT],
   ['danger', 'surface', TEXT],
@@ -75,6 +77,9 @@ for (const c of ['blue', 'rose', 'teal', 'green', 'amber', 'red', 'slate', 'brow
     [`pal-${c}`, 'surface', UI],
     [`pal-${c}`, 'sunk', UI],
     ['ink', `pal-${c}-soft`, TEXT],
+    // A plan's time and place, on a block of its owner's tint.
+    ['muted', `pal-${c}-soft`, TEXT],
+    [`pal-${c}`, `pal-${c}-soft`, UI],
   );
 }
 let failed = 0;

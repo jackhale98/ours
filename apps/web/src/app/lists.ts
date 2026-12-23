@@ -14,7 +14,7 @@ import {
   type Season,
   uuidv7,
 } from '@ours/core/schema';
-import { addDays, nextDueDate } from '@ours/core/time';
+import { addDays, nextDue } from '@ours/core/time';
 import { computed, signal } from '@preact/signals';
 import {
   bulk,
@@ -30,7 +30,7 @@ import {
   update,
   updateSettings,
 } from './model';
-import { fmtTime, relDay, today } from './select';
+import { fmtTime, relDay, stillAhead, today } from './select';
 
 export type ListEntry = Entry & { rec: { kind: 'list' } };
 export type ItemEntry = Entry & { rec: { kind: 'item' } };
@@ -568,14 +568,26 @@ export function saveStartingPoint(list: ListEntry, name: string, withItems = fal
   });
 }
 
-export function deleteStartingPoint(id: string): void {
-  const t = (settings.value.list_templates ?? []).find((x) => x.id === id);
+/** Forgets a saved starting point and the items kept with it. Returns undo. */
+export function deleteStartingPoint(id: string): () => void {
+  const saved = settings.value.list_templates ?? [];
+  const at = saved.findIndex((x) => x.id === id);
+  const t = saved[at];
+  if (!t) return () => {};
+  let restoreItems = () => {};
   bulk(() => {
-    if (t?.list_id) deleteList(t.list_id);
+    if (t.list_id) restoreItems = deleteList(t.list_id);
     updateSettings({
       list_templates: (settings.value.list_templates ?? []).filter((x) => x.id !== id),
     });
   });
+  return () =>
+    bulk(() => {
+      restoreItems();
+      const now = [...(settings.value.list_templates ?? [])];
+      now.splice(at, 0, t);
+      updateSettings({ list_templates: now.slice(-12) });
+    });
 }
 
 /* ---------- hearts and memories ---------- */
@@ -767,20 +779,30 @@ export function ideaLists(): ListEntry[] {
  * to the other person. Returns undo, and the next due date for repeats.
  */
 export function completeItem(item: ItemEntry): { undo: () => void; next: string | null } {
-  const before = { ...item.rec.data };
   const d = item.rec.data;
   if (!d.repeat) {
     update<'item'>(item.id, { done: true });
     return { undo: () => update<'item'>(item.id, { done: false }), next: null };
   }
   const t = today.value;
-  const next = nextDueDate(d.repeat, d.due, t);
+  const following = nextDue(d.repeat, d.due, t);
+  const next = following?.due ?? null;
   const assignee =
     d.rotate && (d.assignee === 'a' || d.assignee === 'b') ? other(d.assignee) : d.assignee;
   update<'item'>(
     item.id,
-    next ? { due: next, last_done: t, assignee, done: false } : { done: true, last_done: t },
+    following
+      ? { ...following, last_done: t, assignee, done: false }
+      : { done: true, last_done: t },
   );
+  // Everything ticking changed, "last done" included, even if it had none.
+  const before = {
+    due: d.due,
+    repeat: d.repeat,
+    done: d.done,
+    assignee: d.assignee,
+    last_done: d.last_done ?? null,
+  };
   return { undo: () => update<'item'>(item.id, before), next };
 }
 
@@ -789,7 +811,9 @@ export function dueText(due: string, time?: string | null): { text: string; late
   const t = today.value;
   const at = time ? ` · ${fmtTime(time)}` : '';
   if (due < t) return { text: `Overdue · was ${relDay(due)}${at}`, late: true };
-  return { text: `${due === t ? 'Due today' : `Due ${relDay(due)}`}${at}`, late: false };
+  // Mid-phrase, "today" and "tomorrow" are lowercase; weekdays and months aren't.
+  const day = due <= addDays(t, 1) ? relDay(due).toLowerCase() : relDay(due);
+  return { text: `Due ${day}${at}`, late: false };
 }
 
 /* ---------- several items at once ---------- */
@@ -1137,15 +1161,23 @@ const plansByIdea = computed(() => {
 
 /** The plan an idea was planned as: the next one still ahead, else the latest past one. */
 export function planForIdea(itemId: string): { id: string; date: string; past: boolean } | null {
-  const plans = plansByIdea.value.get(itemId);
+  return pickPlan(plansByIdea.value.get(itemId));
+}
+
+function pickPlan(plans: Entry[] | undefined): ReturnType<typeof planForIdea> {
   if (!plans?.length) return null;
   const t = today.value;
   const dated = plans
-    .map((e) => ({ id: e.id, date: e.rec.kind === 'event' ? e.rec.data.start.slice(0, 10) : '' }))
+    .map((e) => ({
+      id: e.id,
+      date: e.rec.kind === 'event' ? e.rec.data.start.slice(0, 10) : '',
+      // Not over until its last day has passed (a trip on day two is still on).
+      ahead: stillAhead(e, t),
+    }))
     .sort((a, b) => a.date.localeCompare(b.date));
-  const ahead = dated.find((p) => p.date >= t);
+  const ahead = dated.find((p) => p.ahead);
   const pick = ahead ?? dated[dated.length - 1];
-  return pick ? { ...pick, past: !ahead } : null;
+  return pick ? { id: pick.id, date: pick.date, past: !ahead } : null;
 }
 
 /**
@@ -1154,10 +1186,12 @@ export function planForIdea(itemId: string): { id: string; date: string; past: b
  */
 export const ideasToRecall = computed(() => {
   const out: { item: ItemEntry; planId: string; date: string }[] = [];
-  for (const [itemId] of plansByIdea.value) {
+  for (const [itemId, plans] of plansByIdea.value) {
     const item = findEntry(itemId) as ItemEntry | undefined;
     if (item?.rec.kind !== 'item') continue;
-    const plan = planForIdea(itemId);
+    // Only plans you agreed on: a question nobody answered didn't happen.
+    const agreed = plans.filter((e) => e.rec.kind === 'event' && e.rec.data.status === 'confirmed');
+    const plan = pickPlan(agreed);
     if (!plan?.past) continue;
     if ((item.rec.data.did ?? []).some((x) => x.date >= plan.date)) continue;
     out.push({ item, planId: plan.id, date: plan.date });

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { expand } from '@ours/core/time';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createEvent, type EventData, findEntry, loadEntries, setBackend } from './model';
 import { readRule, writeRule } from './planform';
@@ -98,5 +99,45 @@ describe('repeat rules in the form (review 0009, P-6)', () => {
     expect(readRule('FREQ=MONTHLY;BYDAY=2TU')).toBeNull();
     expect(repeatText('FREQ=WEEKLY;BYDAY=TU,TH;COUNT=10')).toMatch(/Tue/);
     expect(repeatText('FREQ=DAILY;UNTIL=20270131T235959Z')).toBeTruthy();
+  });
+});
+
+describe('splitting a series', () => {
+  it('counts days by the plan’s own clock, wherever you look from', () => {
+    // 11 PM or 1 AM somewhere is another date elsewhere: try both sides.
+    for (const tz of ['Pacific/Kiritimati', 'Pacific/Honolulu', 'America/New_York']) {
+      for (const time of ['00:30', '23:00']) {
+        const id = createEvent(
+          gym({
+            tz,
+            start: `2026-11-02T${time}`,
+            end: `2026-11-02T${time}`,
+            rrule: 'FREQ=DAILY;COUNT=5',
+          }),
+        );
+        const copy = splitSeries(id, `2026-11-04T${time}`) as string;
+        expect(data(copy).rrule, `${tz} ${time}`).toBe('FREQ=DAILY;COUNT=3');
+      }
+    }
+  });
+
+  it('keeps “every month” at the end of the month when split on a short one', () => {
+    const at = (day: string) => ({ start: `${day}T19:00`, end: `${day}T20:00` });
+    const from31 = createEvent(gym({ ...at('2027-01-31'), rrule: 'FREQ=MONTHLY' }));
+    const last = data(splitSeries(from31, '2027-02-28T19:00') as string);
+    expect(last).toMatchObject({
+      start: '2027-02-28T19:00',
+      rrule: 'FREQ=MONTHLY;BYMONTHDAY=-1',
+    });
+    const from30 = createEvent(gym({ ...at('2027-01-30'), rrule: 'FREQ=MONTHLY' }));
+    const days = data(splitSeries(from30, '2027-02-28T19:00') as string);
+    expect(
+      expand(days, Date.parse('2027-02-01'), Date.parse('2027-05-01'), zone).map((o) =>
+        o.localStart.slice(0, 10),
+      ),
+    ).toEqual(['2027-02-28', '2027-03-30', '2027-04-30']);
+    // Split on a month that has the day: the plain rule goes on.
+    const plain = createEvent(gym({ ...at('2027-01-31'), rrule: 'FREQ=MONTHLY' }));
+    expect(data(splitSeries(plain, '2027-03-31T19:00') as string).rrule).toBe('FREQ=MONTHLY');
   });
 });

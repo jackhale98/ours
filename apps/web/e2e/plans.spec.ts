@@ -221,7 +221,7 @@ test('add a plan to my calendar: time and title unless I ask for more', async ({
   await expect(panel.getByRole('radio', { name: /Time and title/ })).toBeChecked();
   await expect(panel).toContainText('isn’t protected by Ours’ encryption');
   const axe = await new AxeBuilder({ page })
-    .include('.addcal')
+    .include('.tocal')
     .withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'])
     .analyze();
   expect(axe.violations).toEqual([]);
@@ -350,4 +350,34 @@ test('the page behind an open sheet doesn’t scroll, and is where it was after'
   await expect(sheet).toHaveCount(0);
   await expect(page.locator('html')).not.toHaveClass(/locked/);
   expect(await page.evaluate(() => window.scrollY)).toBe(before);
+});
+
+test('an emptied date or time says what’s missing instead of failing', async ({ page }) => {
+  await pressNew(page);
+  await page.getByRole('textbox', { name: 'What’s the plan?' }).fill('Ferry tomorrow 9am');
+  await page.getByRole('button', { name: /More options/ }).click();
+  const f = form(page);
+  await f.getByLabel('Starts').fill('');
+  await f.getByRole('button', { name: /Add plan|Send to/ }).click();
+  await expect(f.getByRole('alert')).toHaveText('Choose a day.');
+  await f.getByLabel('Starts').fill(inDays(2));
+  await f.getByLabel('Start time').fill('');
+  await f.getByRole('button', { name: /Add plan|Send to/ }).click();
+  await expect(f.getByRole('alert')).toHaveText('Choose a start time, or make it all day.');
+  // The end keeps the plan's length when the start moves.
+  await f.getByLabel('Start time').fill('11:00');
+  await expect(f.getByLabel('End time')).toHaveValue('12:00');
+  await f.getByRole('button', { name: /Add plan|Send to/ }).click();
+  await expect(page.getByRole('button', { name: /Ferry/ }).first()).toBeVisible();
+});
+
+test('a countdown that has arrived says so', async ({ page }) => {
+  await page.getByRole('button', { name: 'Add a milestone' }).click();
+  const f = form(page);
+  await f.getByRole('textbox', { name: 'What' }).fill('Moving day');
+  await f.getByLabel('First day').fill(inDays(0));
+  await f.getByLabel('Last day').fill(inDays(0));
+  await f.getByRole('button', { name: /Add plan|Send to/ }).click();
+  await expect(page.getByRole('button', { name: /^Today\s*Moving day/ })).toBeVisible();
+  await expect(page.getByText('0 days to')).toHaveCount(0);
 });

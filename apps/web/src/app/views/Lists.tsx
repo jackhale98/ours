@@ -6,12 +6,12 @@
  * on it, due dates, pick one, plan it, hearts, "we did it", sections and
  * details.
  */
-import { parseQuickAdd } from '@ours/core/parse';
+import { parseQuickAdd, type Weekday } from '@ours/core/parse';
 import { addDays } from '@ours/core/time';
 import { signal } from '@preact/signals';
 import { Fragment } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { LENGTH_LABEL } from '../freetime';
+import { ideaSlot, LENGTH_LABEL } from '../freetime';
 import { itemSheet } from '../itemopen';
 import { BEFORE_CHOICES } from '../itemsheet';
 import {
@@ -93,6 +93,7 @@ import {
   relDay,
   repeatText,
   today,
+  weekStartsOn,
 } from '../select';
 import { openEvent, openQuick } from '../sheets';
 import { CloseButton, colorVar, Icon, Sheet, Switch, toast, typeFirst } from '../ui';
@@ -419,7 +420,11 @@ function readLine(v: string, list: ListEntry) {
   // "Take out the bins every monday", "Renew passport by mar 1": a due date
   // and repeat come from the words (only date and repeat phrases are taken out).
   const parsed = f.has('due')
-    ? parseQuickAdd(v, { today: today.value, dateOrder: DATE_ORDER })
+    ? parseQuickAdd(v, {
+        today: today.value,
+        dateOrder: DATE_ORDER,
+        weekStart: weekStartsOn.value as Weekday,
+      })
     : null;
   // "Bins every monday 7pm": a clock time too. Only one with digits, so
   // "book evening class" keeps its words; not "for 2 hours" or "until 5".
@@ -474,14 +479,15 @@ function AddItem({ list, placeholder }: { list: ListEntry; placeholder: string }
       : []),
   ].slice(0, 3);
   const ideas = line ? suggestItems(list.id, line.text).filter((i) => i.rec.data.done) : [];
-  const bringBack = (
-    item: ItemEntry,
-    extra: { qty?: string | null; assignee?: Slot | null } = {},
-  ) => {
+  const bringBack = (item: ItemEntry, extra: Partial<ReturnType<typeof readLine>> = {}) => {
     const r = updateItems([item.id], () => ({
       done: false,
       ...(extra.qty ? { qty: extra.qty } : {}),
       ...(extra.assignee ? { assignee: extra.assignee } : {}),
+      // A date typed this time replaces the one it had; so does a repeat.
+      ...(extra.due ? { due: extra.due } : {}),
+      ...(extra.time ? { time: extra.time } : {}),
+      ...(extra.repeat ? { repeat: extra.repeat } : {}),
     }));
     toast(`Brought back “${item.rec.data.text}”.`, r.undo);
     setText('');
@@ -567,9 +573,9 @@ function AddItem({ list, placeholder }: { list: ListEntry; placeholder: string }
             </datalist>
           </>
         )}
-        <button class="btn primary" type="submit">
+        <button class="btn primary" type="submit" aria-label="Add">
           <Icon name="plus" size={16} />
-          Add
+          <span class="add-t">Add</span>
         </button>
       </form>
       {/* Floats under the box: showing or hiding it never moves the list. */}
@@ -606,10 +612,10 @@ const placeholderFor = (list: ListEntry) => {
 
 /** Plans an idea on the next evening you're both free, linked back to the idea (L-10). */
 export function planIdea(text: string, fromItem?: string) {
+  const item = fromItem ? findEntry(fromItem) : undefined;
   openQuick({
     text,
-    date: nextFreeEvening(),
-    time: '19:00',
+    ...ideaSlot(item?.rec.kind === 'item' ? item.rec.data.length : null),
     who: 'ours',
     ...(fromItem ? { fromItem } : {}),
   });
@@ -1053,7 +1059,9 @@ function ListBody({ list }: { list: ListEntry }) {
             ? f.has('tick') && !filters.value.both && !filters.value.soon
               ? 'All done.'
               : 'Nothing matches.'
-            : 'Nothing here yet.'}
+            : needle
+              ? 'Nothing matches.'
+              : 'Nothing here yet.'}
           {needle && ' '}
           {needle && (
             <button type="button" class="linkbtn" onClick={() => setFind('')}>
@@ -1506,7 +1514,7 @@ function NewListSheet() {
                   class="iconbtn tp-x"
                   aria-label={`Forget the starting point ${sp.label}`}
                   onClick={() => {
-                    deleteStartingPoint(sp.id);
+                    toast(`Forgot “${sp.label}”.`, deleteStartingPoint(sp.id));
                     if (start.id === sp.id) setStart(all[0] as StartingPoint);
                   }}
                 >
@@ -1651,6 +1659,7 @@ function ListSettingsSheet({ id }: { id: string }) {
   const list = allLists().find((l) => l.id === id);
   const [name, setName] = useState(list?.rec.data.name ?? '');
   const [armed, setArmed] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
   const [withItems, setWithItems] = useState(true);
   if (!list) return null;
@@ -1661,6 +1670,13 @@ function ListSettingsSheet({ id }: { id: string }) {
   const saveName = () => {
     const v = name.trim();
     if (v && v !== list.rec.data.name) renameList(id, v);
+  };
+  const setPrivacy = (v: boolean) => {
+    saveName();
+    const newId = setListPrivacy(id, v);
+    currentList.value = newId;
+    listSheet.value = { type: 'settings', id: newId };
+    toast(v ? `${p} can no longer see this list.` : `Shared with ${p}.`);
   };
   const toggle = (feature: Feature, on: boolean) => {
     const next = new Set(f);
@@ -1699,15 +1715,29 @@ function ListSettingsSheet({ id }: { id: string }) {
         <Switch
           checked={list.rec.data.private}
           onChange={(v) => {
-            saveName();
-            const newId = setListPrivacy(id, v);
-            currentList.value = newId;
-            listSheet.value = { type: 'settings', id: newId };
-            toast(v ? `${p} can no longer see this list.` : `Shared with ${p}.`);
+            // Showing someone a private list can't be taken back: ask first.
+            if (!v && count) setSharing(true);
+            else setPrivacy(v);
           }}
           label="Just for me"
           hint={list.rec.data.private ? 'Encrypted with your personal key.' : `Shared with ${p}.`}
         />
+        {sharing && list.rec.data.private && (
+          <div class="confirm" role="alert">
+            <p>
+              {p} will see “{list.rec.data.name}” and{' '}
+              {count === 1 ? 'its item' : `its ${count} items`}.
+            </p>
+            <div class="btnrow">
+              <button type="button" class="btn sm primary" onClick={() => setPrivacy(false)}>
+                Share it with {p}
+              </button>
+              <button type="button" class="btn sm ghost" onClick={() => setSharing(false)}>
+                Keep it private
+              </button>
+            </div>
+          </div>
+        )}
         {!list.rec.data.private && f.has('tick') && (
           <Switch
             checked={inCheckin(list, settings.value.chores_list)}
@@ -2056,12 +2086,7 @@ export function ListsView() {
   return (
     <>
       <header class="vhead">
-        <div>
-          <p class="eyebrow">
-            {lists.length} {lists.length === 1 ? 'list' : 'lists'}
-          </p>
-          <h1>Lists</h1>
-        </div>
+        <h1>Lists</h1>
         <button
           type="button"
           class="btn sm"

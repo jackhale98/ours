@@ -7,8 +7,10 @@ import {
   expand,
   freeWithin,
   type Interval,
+  nextOccurrenceDate,
   type Occurrence,
   toInstant,
+  toWall,
   wallMinutes,
   zoneDiffers,
 } from '@ours/core/time';
@@ -48,8 +50,13 @@ export const dow = (date: string) => {
 export const dayNum = (date: string) => parts(date)[2];
 export const dowShort = (date: string) => DOW[dow(date)] ?? '';
 export const monDay = (date: string) => `${MON[parts(date)[1] - 1]} ${parts(date)[2]}`;
-export const fmtLong = (date: string) => `${dowShort(date)}, ${monDay(date)}`;
 export const daysFrom = (from: string, to: string) => Math.round(wallMinutes(from, to) / 1440);
+/** ", 2028" for a date in another year that isn't close by; nothing otherwise. */
+export const yearNote = (date: string) =>
+  date.slice(0, 4) !== today.value.slice(0, 4) && Math.abs(daysFrom(today.value, date)) > 180
+    ? `, ${date.slice(0, 4)}`
+    : '';
+export const fmtLong = (date: string) => `${dowShort(date)}, ${monDay(date)}${yearNote(date)}`;
 
 export function relDay(date: string, base = today.value): string {
   const n = daysFrom(base, date);
@@ -72,8 +79,45 @@ export function fmtTime(hhmm: string): string {
   return `${h % 12 || 12}${m ? `:${String(m).padStart(2, '0')}` : ''} ${ap}`;
 }
 
-/** When a plan happens, including plans over several days. */
-export function planWhen(d: { start: string; end: string; all_day: boolean }): string {
+/** What a plan's times need to be read on this device's clock. */
+interface Timed {
+  start: string;
+  end: string;
+  all_day: boolean;
+  tz?: string | null | undefined;
+}
+
+/** Whether a plan's own clock differs from this device's when it starts. */
+const elsewhere = (d: Timed): d is Timed & { tz: string } =>
+  !d.all_day && !!d.tz && zoneDiffers(d.tz, zone, toInstant(d.start, d.tz));
+
+/** A plan's start and end on this device's clock: a 6 PM call in London is 1 PM in New York. */
+export function hereTimes(d: Timed): { start: string; end: string } {
+  if (!elsewhere(d)) return { start: d.start, end: d.end };
+  return {
+    start: toWall(toInstant(d.start, d.tz), zone).slice(0, 16),
+    end: toWall(toInstant(d.end, d.tz), zone).slice(0, 16),
+  };
+}
+
+/** A time picked on this device's clock, as the plan's own clock has it. */
+export function onPlanClock(local: string, d: Timed): string {
+  return elsewhere(d) ? toWall(toInstant(local, zone), d.tz).slice(0, 16) : local;
+}
+
+const cityOf = (tz: string) => tz.split('/').pop()?.replace(/_/g, ' ') ?? tz;
+
+/** "4:30 PM in London" for a plan somewhere with another clock; null if it's the same here. */
+export const clockThere = (d: Timed): string | null =>
+  elsewhere(d) ? `${fmtTime(d.start.slice(11, 16))} in ${cityOf(d.tz)}` : null;
+
+/** When a plan happens, on this device's clock, including plans over several days. */
+export function planWhen(plan: Timed): string {
+  const there = clockThere(plan);
+  return localWhen({ ...plan, ...hereTimes(plan) }) + (there ? ` (${there})` : '');
+}
+
+function localWhen(d: Timed): string {
   const first = d.start.slice(0, 10);
   if (d.all_day) {
     const last = addDays(d.end.slice(0, 10), -1);
@@ -81,7 +125,9 @@ export function planWhen(d: { start: string; end: string; all_day: boolean }): s
     return whenText(first, true);
   }
   const lastDay = d.end.slice(0, 10);
-  if (lastDay > first) {
+  // "9 PM – 1 AM" is one evening, not two days.
+  const overnight = lastDay === addDays(first, 1) && wallMinutes(d.start, d.end) < 16 * 60;
+  if (lastDay > first && !overnight) {
     return `${fmtLong(first)}, ${fmtTime(d.start.slice(11))} – ${fmtLong(lastDay)}, ${fmtTime(d.end.slice(11))}`;
   }
   return whenText(first, false, d.start.slice(11), d.end.slice(11));
@@ -110,7 +156,13 @@ export function repeatText(rrule: string | null): string {
   const p = Object.fromEntries(rrule.split(';').map((kv) => kv.split('=') as [string, string]));
   const ord = (d: number) =>
     `${d}${d % 10 === 1 && d !== 11 ? 'st' : d % 10 === 2 && d !== 12 ? 'nd' : d % 10 === 3 && d !== 13 ? 'rd' : 'th'}`;
-  const on = p.FREQ === 'MONTHLY' && p.BYMONTHDAY ? ` on the ${ord(Number(p.BYMONTHDAY))}` : '';
+  // "28,29,30" with the last one chosen is how a short month's 30th is kept.
+  const days = (p.BYMONTHDAY ?? '').split(',').filter(Boolean).map(Number);
+  const nth = Number(p.BYSETPOS) === -1 ? days.slice(-1) : days;
+  const on =
+    p.FREQ === 'MONTHLY' && nth.length
+      ? ` on the ${nth.map((n) => (n === -1 ? 'last day' : ord(n))).join(' and ')}`
+      : '';
   // How it ends (review 0009, P-6): "10 times", "until Jan 31".
   const ends = p.COUNT
     ? `, ${p.COUNT} times`
@@ -139,6 +191,14 @@ function baseRepeat(p: Record<string, string>): string {
       : n > 2
         ? `Every ${n} weeks on ${list}`
         : `Every ${list}`;
+  }
+  const nthDay = /^([1-5]|-1)([A-Z]{2})$/.exec(p.FREQ === 'MONTHLY' ? (p.BYDAY ?? '') : '');
+  if (nthDay) {
+    const which = ['last', '', 'first', 'second', 'third', 'fourth', 'fifth'][
+      Number(nthDay[1]) + 1
+    ];
+    const day = `the ${which} ${DAY_NAMES[nthDay[2] as string] ?? nthDay[2]}`;
+    return n > 1 ? `Every ${n} months on ${day}` : `Every month on ${day}`;
   }
   return n === 2 && unit === 'week'
     ? 'Every other week'
@@ -288,7 +348,7 @@ function rowsFor(entry: Entry, from: number, to: number): { day: string; row: Ro
       privacy: r.kind === 'event' ? r.data.privacy : 'busy',
       zoneNote:
         !d.all_day && d.tz && zoneDiffers(d.tz, zone, o.start)
-          ? `${o.localStart.slice(11)} ${d.tz.split('/').pop()?.replace(/_/g, ' ')}`
+          ? `${fmtTime(o.localStart.slice(11, 16))} in ${cityOf(d.tz)}`
           : null,
       countdown: r.kind === 'event' && r.data.countdown,
       occStart: o.start,
@@ -360,6 +420,8 @@ export interface Day {
   date: string;
   rows: Row[];
   bothFree: boolean;
+  /** Plans left out by the Plan screen's filters. */
+  left?: number;
   /** Rows that overlap another for the same person (review 0009, P-3). */
   clash: ReadonlySet<string>;
   /** Who is away all day: their routines that day are dimmed (P-3). */
@@ -613,6 +675,7 @@ export function nextFreeEvening(): string {
 export function stillAhead(e: Entry, t: string): boolean {
   if (e.rec.kind !== 'event') return false;
   const d = e.rec.data;
+  if (d.rrule) return nextOccurrenceDate(d, t, zone) !== null;
   const last = d.all_day ? addDays(d.end.slice(0, 10), -1) : d.end.slice(0, 10);
   return last >= t;
 }
@@ -628,7 +691,7 @@ export const awaitingMe = computed(() =>
         e.rec.kind === 'event' &&
         e.rec.data.status === 'proposed' &&
         e.rec.data.proposed_by === partner.value &&
-        (!!e.rec.data.rrule || stillAhead(e, today.value)),
+        stillAhead(e, today.value),
     )
     .sort((a, b) =>
       a.rec.kind === 'event' && b.rec.kind === 'event'
@@ -642,8 +705,13 @@ export const countdowns = computed(() => {
   return byKind('event')
     .flatMap((e) => {
       if (e.rec.kind !== 'event' || !e.rec.data.countdown) return [];
-      const n = daysFrom(t, e.rec.data.start.slice(0, 10));
-      return n >= 0 ? [{ id: e.id, title: e.rec.data.title, days: n }] : [];
+      const d = e.rec.data;
+      if (d.status === 'declined') return [];
+      // One that repeats (an anniversary) counts down to its next time.
+      const date = d.rrule ? nextOccurrenceDate(d, t, zone) : hereTimes(d).start.slice(0, 10);
+      if (!date) return [];
+      const n = daysFrom(t, date);
+      return n >= 0 ? [{ id: e.id, title: d.title, days: n, date }] : [];
     })
     .sort((a, b) => a.days - b.days);
 });
@@ -664,12 +732,7 @@ export function changeText(d: EventData): string | null {
   const parts: string[] = [];
   if (w.start && w.end)
     parts.push(
-      `${whenText(w.start.slice(0, 10), d.all_day, w.start.slice(11), w.end.slice(11))} → ${whenText(
-        d.start.slice(0, 10),
-        d.all_day,
-        d.start.slice(11),
-        d.end.slice(11),
-      )}`,
+      `${localWhen({ ...d, ...hereTimes({ ...d, start: w.start, end: w.end }) })} → ${planWhen(d)}`,
     );
   if (w.title !== undefined) parts.push(`was “${w.title}”`);
   if (w.location !== undefined) parts.push(d.location ? `now at ${d.location}` : 'no place now');
@@ -694,5 +757,14 @@ export function shownDays(days: Day[], hide: ReadonlySet<string>): Day[] {
     if (r.owner === 'both') return !hide.has('ours');
     return !hide.has(r.owner === me ? 'mine' : 'partner');
   };
-  return days.map((d) => ({ ...d, rows: d.rows.filter(show) }));
+  return days.map((d) => {
+    const rows = d.rows.filter(show);
+    return { ...d, rows, left: d.rows.length - rows.length };
+  });
+}
+
+/** What an empty day says: nothing on it, or nothing the filters let through. */
+export function emptyText(day: Day): string {
+  if (!day.left) return 'Nothing planned';
+  return `${day.left} ${day.left === 1 ? 'plan' : 'plans'} hidden by your filter`;
 }

@@ -527,3 +527,32 @@ test('a chore’s time goes with its date, and everyday words stay in its name',
   await expect(freezer).not.toContainText('10 AM');
   await expect(freezer.locator('.it-bell')).toHaveCount(0);
 });
+
+test('sharing a private list asks first', async ({ page }) => {
+  await page.goto('/#lists');
+  await page
+    .getByRole('group', { name: 'Lists' })
+    .getByRole('button', { name: /Gift ideas/ })
+    .click();
+  const settings = await settingsOf(page, 'Gift ideas');
+  const mine = settings.getByRole('switch', { name: /Just for me/ });
+  await mine.click();
+  await expect(settings.getByRole('alert')).toContainText('Alex will see “Gift ideas”');
+  await settings.getByRole('button', { name: 'Keep it private' }).click();
+  await expect(settings.getByRole('alert')).toHaveCount(0);
+  await expect(mine).toBeChecked();
+  await mine.click();
+  await settings.getByRole('button', { name: 'Share it with Alex' }).click();
+  await expect(mine).not.toBeChecked();
+});
+
+test('bringing a done item back takes the date just typed', async ({ page }) => {
+  await page.goto('/#lists');
+  await page.getByRole('group', { name: 'Lists' }).getByRole('button', { name: /^Home/ }).click();
+  const row = page.locator('.items .it', { hasText: 'Return library books' });
+  await row.getByRole('checkbox').check();
+  await expect(row).toHaveCount(0);
+  await page.getByRole('textbox', { name: 'Add to Home' }).fill('return library books tomorrow');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(row).toContainText('Due tomorrow');
+});

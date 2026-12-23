@@ -6,7 +6,7 @@
  */
 import { notifyPartner } from '../account/notify';
 import { findEntry, nameOf, partner, settings, viewer } from './model';
-import { whenText } from './select';
+import { planWhen } from './select';
 
 function eventOf(id: string) {
   const e = findEntry(id);
@@ -14,7 +14,7 @@ function eventOf(id: string) {
 }
 
 function when(d: NonNullable<ReturnType<typeof eventOf>>): string {
-  return whenText(d.start.slice(0, 10), d.all_day, d.start.slice(11), d.end.slice(11));
+  return planWhen(d);
 }
 
 export function noticeProposal(id: string): void {
@@ -63,12 +63,7 @@ export function noticeNote(id: string, text: string): void {
 export function noticeMove(id: string): void {
   const d = eventOf(id);
   if (d?.status !== 'proposed' || !d.was?.start || !d.was.end) return;
-  const from = whenText(
-    d.was.start.slice(0, 10),
-    d.all_day,
-    d.was.start.slice(11),
-    d.was.end.slice(11),
-  );
+  const from = planWhen({ ...d, start: d.was.start, end: d.was.end });
   notifyPartner({
     title: `${nameOf(viewer.value)} wants to move: ${d.title}`,
     body: `${from} → ${when(d)}`,

@@ -57,8 +57,12 @@ const overlaps = (
 test('date and time fields never overlap', async ({ page }) => {
   await page.goto('/#plan');
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-  await page.keyboard.press('n');
   const quick = page.getByRole('dialog', { name: 'New plan' });
+  // The shortcut listener is attached just after the first render.
+  await expect(async () => {
+    if (!(await quick.isVisible())) await page.keyboard.press('n');
+    await expect(quick).toBeVisible({ timeout: 1000 });
+  }).toPass();
   const date = await quick.locator('#qa-date').boundingBox();
   const time = await quick.locator('#qa-time').boundingBox();
   expect(date && time && !overlaps(date, time)).toBe(true);
@@ -97,4 +101,38 @@ test('tapping a milestone leaves no keyboard outline around the strip', async ({
   // ...and keys bring it back.
   await page.keyboard.press('ArrowRight');
   await expect(strip).not.toHaveCSS('outline-style', 'none');
+});
+
+test('today’s plans are on the first screen, and nothing runs off the side', async ({ page }) => {
+  await page.goto('/#plan');
+  const first = page.locator('.day.today .ev').first();
+  await expect(first).toBeVisible();
+  const box = await first.boundingBox();
+  expect(box?.y ?? 9999).toBeLessThan(page.viewportSize()?.height ?? 0);
+  // What Alex changed is one line until it's opened.
+  await expect(page.getByRole('heading', { name: /New from Alex/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Show', exact: true }).click();
+  await expect(page.locator('.news .find-row').first()).toBeVisible();
+
+  for (const width of [320, 360]) {
+    await page.setViewportSize({ width, height: 700 });
+    for (const route of [
+      'plan',
+      'plan/week',
+      'plan/month',
+      'lists',
+      'checkin',
+      'settings/privacy',
+    ]) {
+      await page.goto(`/#${route}`);
+      await expect(page.getByRole('heading', { level: 1 })).toBeAttached();
+      const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+      expect(over, `${route} at ${width}px`).toBeLessThanOrEqual(0);
+    }
+  }
+  // Every part of Settings can be seen without scrolling sideways.
+  const account = page
+    .getByRole('navigation', { name: 'Settings' })
+    .getByRole('link', { name: 'Account' });
+  await expect(account).toBeInViewport({ ratio: 1 });
 });

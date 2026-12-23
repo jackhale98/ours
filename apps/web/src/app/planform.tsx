@@ -120,7 +120,9 @@ export function PlanForm({ id, draft }: { id: string | null; draft?: Draft }) {
   );
   const [allDay, setAllDay] = useState(allDay0);
   const [startDate, setStartDate] = useState(startDate0);
+  const [lastStart, setLastStart] = useState(startDate0);
   const [startTime, setStartTime] = useState(startTime0);
+  const [lastTime, setLastTime] = useState(startTime0);
   const [endDate, setEndDate] = useState(endDate0);
   const [endTime, setEndTime] = useState(endTime0);
   const [repeat, setRepeat] = useState(base.rrule ?? '');
@@ -131,7 +133,8 @@ export function PlanForm({ id, draft }: { id: string | null; draft?: Draft }) {
   const [away, setAway] = useState(base.away ?? false);
   const [countdown, setCountdown] = useState(base.countdown ?? false);
   const [priv, setPriv] = useState(base.privacy === 'busy');
-  const [ask, setAsk] = useState(!editing);
+  // Quick add's "More options" brings along whether it was going to ask.
+  const [ask, setAsk] = useState(!editing && draft?.status !== 'confirmed');
   // Moving a shared plan asks the partner about the new time (review 0009, P-4).
   const [askMove, setAskMove] = useState(true);
   // My reminders: what the plan has, or my defaults for a new plan.
@@ -164,11 +167,14 @@ export function PlanForm({ id, draft }: { id: string | null; draft?: Draft }) {
     const name = title.trim();
     if (!name) return setError('Give the plan a name.');
     if (!startDate) return setError('Choose a day.');
+    if (!allDay && !startTime) return setError('Choose a start time, or make it all day.');
+    if (!allDay && !endTime) return setError('Choose an end time, or make it all day.');
     const start = allDay ? startDate : `${startDate}T${startTime}`;
     let end: string;
     if (allDay) {
-      if (endDate < startDate) return setError('The last day can’t be before the first.');
-      end = addDays(endDate, 1);
+      if (endDate && endDate < startDate)
+        return setError('The last day can’t be before the first.');
+      end = addDays(endDate || startDate, 1);
     } else {
       end = `${endDate || startDate}T${endTime}`;
       if (wallMinutes(start, end) <= 0) {
@@ -262,7 +268,8 @@ export function PlanForm({ id, draft }: { id: string | null; draft?: Draft }) {
 
   // Editing a confirmed plan you share and changing its time.
   const startNow = allDay ? startDate : `${startDate}T${startTime}`;
-  const endNow = allDay ? addDays(endDate || startDate, 1) : `${endDate || startDate}T${endTime}`;
+  const lastDay = endDate || startDate;
+  const endNow = !allDay ? `${lastDay}T${endTime}` : lastDay ? addDays(lastDay, 1) : '';
   const movingShared =
     existing?.rec.kind === 'event' &&
     existing.rec.data.status === 'confirmed' &&
@@ -279,12 +286,9 @@ export function PlanForm({ id, draft }: { id: string | null; draft?: Draft }) {
   return (
     <Sheet labelledBy="pf-title" onClose={close}>
       <div class="sh-head">
-        <span class="owner">{editing ? 'Edit plan' : 'New plan'}</span>
+        <h2 id="pf-title">{editing ? 'Edit plan' : 'New plan'}</h2>
         <CloseButton onClose={close} />
       </div>
-      <h2 id="pf-title" class="sr">
-        {editing ? 'Edit plan' : 'New plan'}
-      </h2>
       {editing && base.rrule && (
         <p class="note small">
           This changes every day of this repeating plan. To change one day, use Move this day on
@@ -347,10 +351,13 @@ export function PlanForm({ id, draft }: { id: string | null; draft?: Draft }) {
               value={startDate}
               onInput={(e) => {
                 const v = e.currentTarget.value;
-                // Keep the length when the start moves.
-                if (v && endDate) {
-                  const len = Math.round(wallMinutes(startDate, endDate) / 1440);
+                // Keep the length when the start moves. A field can be empty on
+                // the way (cleared, or half typed): the last good day counts.
+                if (v) {
+                  const len =
+                    lastStart && endDate ? Math.round(wallMinutes(lastStart, endDate) / 1440) : 0;
                   setEndDate(addDays(v, Math.max(0, len)));
+                  setLastStart(v);
                 }
                 setStartDate(v);
               }}
@@ -364,7 +371,19 @@ export function PlanForm({ id, draft }: { id: string | null; draft?: Draft }) {
                 class="txt"
                 type="time"
                 value={startTime}
-                onInput={(e) => setStartTime(e.currentTarget.value)}
+                onInput={(e) => {
+                  const v = e.currentTarget.value;
+                  setStartTime(v);
+                  if (!v) return;
+                  // The end moves with the start, so an hour stays an hour.
+                  if (endTime && endDate) {
+                    const by = wallMinutes(`2026-01-01T${lastTime}`, `2026-01-01T${v}`);
+                    const end = addWallMinutes(`${endDate}T${endTime}`, by);
+                    setEndDate(end.slice(0, 10));
+                    setEndTime(end.slice(11, 16));
+                  }
+                  setLastTime(v);
+                }}
               />
             </div>
           )}
