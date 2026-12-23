@@ -242,8 +242,6 @@ self.addEventListener('notificationclick', (event) => {
   );
 });
 
-// The browser replaced the subscription (e.g. after expiry): the app
-// re-registers it with the server the next time it opens.
-self.addEventListener('pushsubscriptionchange', () => {
-  void kvSet('push-resubscribe', true);
-});
+// If the browser replaces the subscription (e.g. after expiry), the app sees
+// that its address changed the next time it opens, and tells the server then
+// (account/notify.ts).

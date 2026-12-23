@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { createList, STARTING_POINTS, type StartingPoint } from './lists';
 import {
   addComment,
+  bulk,
   createEvent,
   type EventData,
   loadEntries,
@@ -100,5 +101,53 @@ describe('search', () => {
     expect(search('therapy')).toHaveLength(1); // the owner finds it
     setViewer('b');
     expect(search('therapy')).toHaveLength(0);
+  });
+});
+
+describe('what search used to miss', () => {
+  it('finds curly apostrophes by straight ones, and the other way round', () => {
+    createEvent(plan({ title: 'Mum’s birthday' }));
+    createEvent(plan({ title: "Dinner at Vic's" }));
+    expect(search("mum's")).toHaveLength(1);
+    expect(search('mum’s')).toHaveLength(1);
+    expect(search('vic’s')).toHaveLength(1);
+    expect(matches(terms('"big'), 'The “big” one')).toBe(true);
+  });
+
+  it('dates plans more than a year away, either way, and sorts them', () => {
+    const on = (title: string, day: string, rrule: string | null = null) =>
+      createEvent(plan({ title, start: `${day}T19:00`, end: `${day}T20:00`, rrule }));
+    on('Party long ago', '2019-05-01');
+    on('Party soon', '2026-11-20');
+    on('Party in two years', '2028-12-01');
+    on('Party on leap day', '2024-02-29', 'FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29');
+    on('Party, over', '2020-01-06', 'FREQ=WEEKLY;COUNT=3');
+    const hits = search('party').flatMap((h) => (h.kind === 'plan' ? [h] : []));
+    expect(
+      hits.map((h) => [h.title, h.upcoming, h.when && new Date(h.when).toISOString().slice(0, 10)]),
+    ).toEqual([
+      ['Party soon', true, '2026-11-20'],
+      ['Party on leap day', true, '2028-02-29'],
+      ['Party in two years', true, '2028-12-01'],
+      ['Party, over', false, '2020-01-20'],
+      ['Party long ago', false, '2019-05-01'],
+    ]);
+  });
+
+  it('stays quick with many finished and far-off plans', () => {
+    bulk(() => {
+      for (let i = 0; i < 300; i++)
+        createEvent(
+          plan({
+            title: `Class ${i}`,
+            start: '2016-01-04T07:00',
+            end: '2016-01-04T08:00',
+            rrule: 'FREQ=DAILY;COUNT=10',
+          }),
+        );
+    });
+    const t = performance.now();
+    expect(search('class')).toHaveLength(50);
+    expect(performance.now() - t).toBeLessThan(1500);
   });
 });

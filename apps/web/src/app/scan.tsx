@@ -79,7 +79,15 @@ function Scanner({
       video.current.srcObject = stream;
       await video.current.play().catch(() => {});
       setStatus('Point the camera at the code on your other device.');
-      const read = await makeReader();
+      let read: Awaited<ReturnType<typeof makeReader>>;
+      try {
+        read = await makeReader();
+      } catch {
+        // The reader loads when it's needed, and there's no connection.
+        stop();
+        setStatus('The scanner didn’t load. Check your connection, or paste the link instead.');
+        return;
+      }
       while (!stopped) {
         const text = video.current ? await read(video.current) : null;
         if (text) {

@@ -41,13 +41,14 @@ export function RemindersCard() {
  */
 export function EveningCard() {
   const e = evening.value;
-  const set = (start: string, end: string) => {
-    if (!start || !end) return;
-    if (start >= end) {
-      toast('The evening has to end after it starts.');
+  const set = (field: HTMLInputElement, start: string, end: string) => {
+    if (start && end && start < end) {
+      updateSettings({ evening: { start, end } });
       return;
     }
-    updateSettings({ evening: { start, end } });
+    // Back to the time in use, so the field never shows one that isn't.
+    if (start && end) toast('The evening has to end after it starts.');
+    field.value = field.id === 'eve-from' ? e.start : e.end;
   };
   return (
     <section class="card" aria-labelledby="eve-h">
@@ -66,7 +67,7 @@ export function EveningCard() {
             class="txt"
             type="time"
             value={e.start}
-            onChange={(ev) => set(ev.currentTarget.value, e.end)}
+            onChange={(ev) => set(ev.currentTarget, ev.currentTarget.value, e.end)}
           />
         </div>
         <div class="field">
@@ -76,7 +77,7 @@ export function EveningCard() {
             class="txt"
             type="time"
             value={e.end}
-            onChange={(ev) => set(e.start, ev.currentTarget.value)}
+            onChange={(ev) => set(ev.currentTarget, e.start, ev.currentTarget.value)}
           />
         </div>
       </div>

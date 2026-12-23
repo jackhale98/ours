@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { render } from 'preact';
 import '../styles/app.css';
+import { ApiError } from '../account/api';
 import {
   ALREADY_SIGNED_IN,
   account,
@@ -12,6 +13,7 @@ import {
   pendingInvite,
   restore,
   setPendingInvite,
+  setup,
   takeSignInLink,
 } from '../account/session';
 import { App, startRequested } from './App';
@@ -38,44 +40,75 @@ function trackInput(): void {
   addEventListener('keydown', set('keys'), { capture: true });
 }
 
+/**
+ * A key update or device link opened on a device that is already set up. Its
+ * keys are checked first; a link that changes the shared key then waits for
+ * the new safety code to be compared (review 0005, M4 and N5). Offline, it
+ * waits for the connection.
+ */
+async function openPendingLink(): Promise<void> {
+  const link = pendingInvite();
+  if (!link || account.value.status !== 'ready') return;
+  const failed = (err: unknown, other: string) => {
+    if (err instanceof ApiError && err.status === 0) {
+      toast('You seem to be offline. Your link opens when you’re back.');
+      window.addEventListener('online', () => void openPendingLink(), { once: true });
+      return;
+    }
+    setPendingInvite(null);
+    toast(err instanceof Error ? err.message : other);
+  };
+  try {
+    const offer = await openKeyLink(link);
+    if (offer.code) keyLinkOffer.value = offer;
+    else {
+      await offer.apply();
+      toast('This device has the new keys.');
+    }
+  } catch (err) {
+    if (!(err instanceof JoinInsteadError)) {
+      failed(err, 'That link couldn’t be used.');
+      return;
+    }
+    try {
+      const offer = await openJoinOffer(link);
+      setPendingInvite(null);
+      joinInsteadOffer.value = offer;
+    } catch (e) {
+      failed(e, 'That invite couldn’t be opened.');
+    }
+  }
+}
+
 export async function mountApp(root: HTMLElement): Promise<void> {
   trackInput();
-  // Restore a signed-in account first, so demo data can never be written into it.
-  await restore().catch(() => {
-    account.value = { status: 'none' };
-  });
+  // Restore a signed-in account first, so demo data can never be written into
+  // it. A slow network doesn't hold up the page: it says it's loading.
+  await Promise.race([restore(), new Promise((r) => setTimeout(r, 1500))]);
   // A magic link lands here as #signin=<token>: kept until a tap signs in.
   const signin = takeSignInLink();
   if (signin === 'kept') startRequested.value = true;
   else if (signin === 'signed-in') toast(ALREADY_SIGNED_IN);
-
-  // A key update or device link opened on a device that is already set up.
-  // Its keys are checked first; a link that changes the shared key then
-  // waits for the new safety code to be compared (review 0005, M4 and N5).
-  const link = pendingInvite();
-  if (link && account.value.status === 'ready') {
-    startRequested.value = false;
-    try {
-      const offer = await openKeyLink(link);
-      if (offer.code) keyLinkOffer.value = offer;
-      else {
-        await offer.apply();
-        toast('This device has the new keys.');
-      }
-    } catch (err) {
-      setPendingInvite(null);
-      if (err instanceof JoinInsteadError) {
-        try {
-          joinInsteadOffer.value = await openJoinOffer(link);
-        } catch (e) {
-          toast(e instanceof Error ? e.message : 'That invite couldn’t be opened.');
-        }
-      } else toast(err instanceof Error ? err.message : 'That link couldn’t be used.');
+  // Setup that was interrupted carries on where it was.
+  if (setup.value && location.hash !== '#start') {
+    history.replaceState(null, '', `${location.pathname}${location.search}#start`);
+    startRequested.value = true;
+  }
+  if (account.value.status === 'loading') {
+    const stop = account.subscribe((a) => {
+      if (a.status === 'loading') return;
+      setTimeout(() => stop());
+      void openPendingLink();
+    });
+  } else if (pendingInvite() && account.value.status === 'ready') {
+    if (!setup.value) {
+      history.replaceState(null, '', `${location.pathname}${location.search}#plan`);
+      startRequested.value = false;
     }
+    void openPendingLink();
   }
 
   const state = account.value;
-  document.title = state.status === 'none' ? 'Ours · Demo' : 'Ours';
   // The demo: for anyone not signed in, and for a device signed in but not set
   // up that asked for it ("Try the demo").
   const demo =

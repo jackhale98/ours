@@ -2,7 +2,7 @@
 /** Shared UI pieces: icons, ownership markers, avatars, toast, sheet. */
 import { signal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
-import { useLayoutEffect, useRef } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { SHAPE_NAMES, shapeOf } from './appearance';
 import { nameOf, type Slot } from './model';
 
@@ -138,16 +138,33 @@ let toastTimer: ReturnType<typeof setTimeout> | undefined;
 export function toast(message: string, undo?: () => void): void {
   clearTimeout(toastTimer);
   toastState.value = { id: Date.now(), message, ...(undo ? { undo } : {}) };
-  toastTimer = setTimeout(() => {
-    toastState.value = null;
-  }, 5000);
+  toastTimer = setTimeout(
+    () => {
+      toastState.value = null;
+    },
+    undo ? 8000 : 5000,
+  );
 }
 
-export function ToastHost() {
-  const t = toastState.value;
+/** The sheets that are open, the one on top last. */
+const openSheets = signal<readonly symbol[]>([]);
+const topSheet = () => openSheets.value.at(-1);
+
+/**
+ * Where messages show. While a sheet is open everything outside it can't be
+ * seen, tapped or read out, so each sheet has a host of its own, and the one
+ * on top shows the message.
+ */
+export function ToastHost({ within }: { within?: symbol }) {
+  const inUse = topSheet() === within;
+  const t = inUse ? toastState.value : null;
   // The live region stays mounted so screen readers announce changes.
   return (
-    <div class="toast-host" role="status" aria-live="polite">
+    <div
+      class={inUse ? `toast-host${within ? ' in-sheet' : ''}` : undefined}
+      role="status"
+      aria-live="polite"
+    >
       {t && (
         <div class="toast" key={t.id}>
           <span>{t.message}</span>
@@ -165,6 +182,72 @@ export function ToastHost() {
         </div>
       )}
     </div>
+  );
+}
+
+/** Copies text. False when the browser refused, so nobody is told it's copied when it isn't. */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Copies a link and says so, or says how to do it by hand. */
+export async function copyLink(link: string, copied = 'Link copied.'): Promise<void> {
+  toast((await copyText(link)) ? copied : 'Couldn’t copy. Select the link and copy it yourself.');
+}
+
+/**
+ * For something that can't be undone: the first tap only changes the words,
+ * the second does it. It goes back by itself after a few seconds.
+ */
+export function TapAgain({
+  onConfirm,
+  children,
+  again,
+  label,
+  againLabel,
+  class: cls = 'btn sm',
+  disabled,
+}: {
+  onConfirm: () => void;
+  children: ComponentChildren;
+  /** What the button says once tapped, e.g. "Tap again to remove". */
+  again: string;
+  /** For icon-only buttons: what it does, and what a second tap does. */
+  label?: string;
+  againLabel?: string;
+  class?: string;
+  disabled?: boolean;
+}) {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const t = setTimeout(() => setArmed(false), 5000);
+    return () => clearTimeout(t);
+  }, [armed]);
+  return (
+    <button
+      type="button"
+      class={armed ? 'btn sm danger tap-again' : cls}
+      aria-label={armed ? againLabel : label}
+      aria-live="polite"
+      disabled={disabled}
+      onBlur={() => setArmed(false)}
+      onClick={() => {
+        if (!armed) {
+          setArmed(true);
+          return;
+        }
+        setArmed(false);
+        onConfirm();
+      }}
+    >
+      {armed ? again : children}
+    </button>
   );
 }
 
@@ -240,6 +323,7 @@ export function Sheet({
   const ref = useRef<HTMLDialogElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
+  const [id] = useState(() => Symbol('sheet'));
   // Layout effect: open the modal and start listening before the browser paints,
   // so there is no moment where the sheet is visible but Escape does nothing.
   useLayoutEffect(() => {
@@ -247,6 +331,7 @@ export function Sheet({
     const active = document.activeElement as HTMLElement | null;
     const opener = active && active !== document.body ? active : lastPressed;
     if (dialog && !dialog.open) dialog.showModal();
+    openSheets.value = [...openSheets.peek(), id];
     lockScroll();
     // Always start focus inside the sheet: the marked field, else the first control.
     const first =
@@ -256,7 +341,8 @@ export function Sheet({
     // Escape anywhere closes the sheet, even before focus has moved into it
     // (Safari doesn't focus a clicked button, so a quick Escape lands on <body>).
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      // Only the sheet on top: one opened from another closes by itself.
+      if (e.key === 'Escape' && openSheets.peek().at(-1) === id) {
         e.preventDefault();
         close.current();
       }
@@ -264,6 +350,7 @@ export function Sheet({
     document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('keydown', onKey);
+      openSheets.value = openSheets.peek().filter((x) => x !== id);
       // Close the modal first: while it is open the rest of the page is inert and can't take focus.
       if (dialog?.open) dialog.close();
       unlockScroll();
@@ -285,6 +372,7 @@ export function Sheet({
       }}
     >
       <div class="sheet-body">{children}</div>
+      <ToastHost within={id} />
     </dialog>
   );
 }

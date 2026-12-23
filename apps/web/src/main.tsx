@@ -41,8 +41,24 @@ async function route() {
   if (!root) return;
   if (isAppRoute()) {
     // The app (and its stylesheet) loads only when someone opens it.
-    const { mountApp } = await import('./app/mount');
-    await mountApp(root);
+    try {
+      const { mountApp } = await import('./app/mount');
+      await mountApp(root);
+    } catch {
+      // Its files didn't arrive: offline on a first visit, or replaced by a new version.
+      render(
+        <main id="main" class="page">
+          <h1>Ours didn’t load</h1>
+          <p>Check your connection, then try again.</p>
+          <p>
+            <button type="button" class="btn primary" onClick={() => location.reload()}>
+              Try again
+            </button>
+          </p>
+        </main>,
+        root,
+      );
+    }
   } else {
     render(<Landing />, root);
   }
@@ -50,6 +66,8 @@ async function route() {
 
 let inApp = isAppRoute();
 window.addEventListener('hashchange', () => {
+  // "Skip to content" and the like: a place on the page, not another page.
+  if (inApp && document.getElementById(location.hash.slice(1))) return;
   if (isAppRoute() !== inApp) {
     inApp = isAppRoute();
     render(null, root as HTMLElement);

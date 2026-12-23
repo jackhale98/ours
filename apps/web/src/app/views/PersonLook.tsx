@@ -5,6 +5,7 @@
  * When the two colours could be confused with colour blindness and the
  * shapes match too, a note suggests different shapes.
  */
+import { useEffect, useState } from 'preact/hooks';
 import {
   COLOR_NAMES,
   colorOf,
@@ -15,10 +16,60 @@ import {
   setAppearance,
   shapeOf,
 } from '../appearance';
-import { nameOf, other, type Slot, settings, viewer } from '../model';
+import { nameOf, other, type Slot, settings, updateSettings, viewer } from '../model';
+import { toast } from '../ui';
 
 function ShapeMark({ shape }: { shape: string }) {
   return <span class={`shape-mark ${shape}`} aria-hidden="true" />;
+}
+
+/** Settings → You two: the name your partner sees. Each person changes their own. */
+export function NameCard() {
+  const me = viewer.value;
+  const mine = settings.value.members?.[me];
+  const saved = mine?.name ?? '';
+  const [name, setName] = useState(saved);
+  // Changed on another device, or viewing the demo as the other person.
+  useEffect(() => setName(saved), [saved, me]);
+  if (!mine) return null;
+  const next = name.trim();
+  return (
+    <section class="card" aria-labelledby="name-h">
+      <h2 class="h3" id="name-h">
+        Your name
+      </h2>
+      <form
+        class="stack gap"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!next || next === saved) return;
+          updateSettings({
+            members: { ...settings.value.members, [me]: { ...mine, name: next } },
+          });
+          toast(`${nameOf(other(me))} will see you as ${next}.`);
+        }}
+      >
+        <div class="field">
+          <label for="my-name">First name</label>
+          <input
+            id="my-name"
+            class="txt"
+            type="text"
+            maxLength={40}
+            autocomplete="given-name"
+            required
+            value={name}
+            onInput={(e) => setName(e.currentTarget.value)}
+          />
+        </div>
+        <div class="btnrow">
+          <button type="submit" class="btn sm" disabled={!next || next === saved}>
+            Save name
+          </button>
+        </div>
+      </form>
+    </section>
+  );
 }
 
 function PersonRow({ slot }: { slot: Slot }) {

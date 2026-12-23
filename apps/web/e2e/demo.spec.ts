@@ -350,3 +350,49 @@ test('quick add says it reads plain words, with examples to try', async ({ page 
   await page.getByRole('textbox', { name: 'Add to Home' }).focus();
   await expect(page.locator('.add-try')).toContainText('bins every monday');
 });
+
+test('“Skip to content” moves focus past the menu and stays on the same view', async ({ page }) => {
+  await openDemo(page, 'lists');
+  const skip = page.getByRole('link', { name: 'Skip to content' });
+  await skip.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#main')).toBeFocused();
+  expect(new URL(page.url()).hash).toBe('#lists');
+  await expect(page.getByRole('heading', { level: 1, name: 'Lists' })).toBeVisible();
+});
+
+test('a message shows inside the open sheet, where it can be tapped', async ({ page }) => {
+  await openDemo(page, 'lists');
+  await page.getByRole('button', { name: /Date ideas/ }).click();
+  await page.locator('.listcard .items li').first().getByRole('button').last().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'We did it' }).click();
+  const message = dialog.getByRole('status').filter({ hasText: 'Noted.' });
+  await expect(message).toBeVisible();
+  // Once only, and its button works: a modal sheet makes everything outside it dead.
+  await expect(page.getByText('Noted. How was')).toHaveCount(1);
+  await message.getByRole('button', { name: 'Undo' }).click();
+  await expect(dialog.getByRole('button', { name: 'We did it' })).toBeVisible();
+});
+
+test('changing your name in Settings shows it everywhere', async ({ page }) => {
+  await openDemo(page, 'settings/together');
+  const name = page.getByRole('textbox', { name: 'First name' });
+  const save = page.getByRole('button', { name: 'Save name' });
+  await expect(save).toBeDisabled();
+  await name.fill('Samira');
+  await save.click();
+  await expect(page.getByRole('status')).toContainText('will see you as Samira');
+  await page.reload();
+  await expect(name).toHaveValue('Samira');
+});
+
+test('something that can’t be undone takes two taps, and backs off by itself', async ({ page }) => {
+  await openDemo(page, 'settings/account');
+  await page.getByRole('button', { name: 'Reset demo data' }).click();
+  await expect(page.getByRole('button', { name: 'Tap again to reset' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reset demo data' })).toBeVisible({
+    timeout: 8000,
+  });
+  await expect(page.getByRole('status')).not.toContainText('Demo data reset');
+});

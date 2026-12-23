@@ -1,29 +1,35 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /** App shell: rail (desktop), tab bar + FAB (mobile), hash routing, sheets, toasts. */
 import { signal } from '@preact/signals';
+import { Component, type ComponentChildren } from 'preact';
 import { lazy, Suspense } from 'preact/compat';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
 import { kvGet, kvSet } from '../account/db';
+import { refusedText } from '../account/outbox';
 import {
   ALREADY_SIGNED_IN,
   account,
+  backupMissing,
+  caughtUp,
   declineJoinOffer,
-  finishJoinedFlow,
-  joinedWithAccount,
   joinInsteadOffer,
   joinWithThisAccount,
   keyLinkOffer,
   newKeysFrom,
   phraseKept,
   phraseStale,
+  retryRefused,
   retryRotation,
+  retrySave,
   rotation,
   rotationLeft,
+  saveSetup,
   setPendingInvite,
+  setup,
   syncNow,
   takeSignInLink,
 } from '../account/session';
-import { heldForUpdate, needsNewKeys, syncStatus } from '../account/sync';
+import { heldForUpdate, needsNewKeys, refused, saveFailed, syncStatus } from '../account/sync';
 import { LogoMark } from '../Logo';
 import './appearance';
 import { updateReady } from '../update';
@@ -132,6 +138,7 @@ async function deepLink(id: string): Promise<void> {
   history.replaceState(null, '', '#plan');
   tab.value = 'plan';
   startRequested.value = false;
+  if (setup.peek()) void saveSetup(null);
   if (!findEntry(id)) await syncNow()?.catch(() => undefined);
   const e = findEntry(id);
   if (e?.rec.kind === 'item') {
@@ -142,7 +149,11 @@ async function deepLink(id: string): Promise<void> {
     return;
   }
   if (e?.rec.kind !== 'event') {
-    toast('That plan isn’t on this device yet. It will appear once it syncs.');
+    toast(
+      mode.peek() === 'account' && !caughtUp()
+        ? 'That isn’t on this device yet. It will show here once it syncs.'
+        : 'That was removed.',
+    );
     return;
   }
   const d = e.rec.data;
@@ -163,7 +174,11 @@ function syncFromHash() {
   if (h === 'start') {
     startRequested.value = true;
     requestDemo(false);
+    return;
   }
+  // Going anywhere else leaves setup; the banner still asks for the phrase.
+  if (setup.peek() && (h === 'privacy' || h === 'demo' || isTab(h) || /^(plan|settings)\//.test(h)))
+    void saveSetup(null);
   if (h === 'demo') {
     // "Try the demo": this week, even on a device signed in but not set up.
     requestDemo(true);
@@ -205,6 +220,8 @@ export function go(t: Tab) {
   const hash = t === 'plan' ? planHash() : t;
   if (location.hash !== `#${hash}`) location.hash = hash;
   tab.value = t;
+  startRequested.value = false;
+  if (setup.peek()) void saveSetup(null);
   window.scrollTo(0, 0);
   document.getElementById('main')?.focus({ preventScroll: true });
 }
@@ -284,7 +301,6 @@ function WaitingLink({ variant }: { variant: 'rail' | 'top' }) {
   );
 }
 
-/** Records from a newer version of the app are waiting: updating reads them. */
 /** The demo, opened on a device that's signed in but not set up yet. */
 function DemoWhileSettingUp() {
   const acct = account.value.status;
@@ -303,6 +319,58 @@ function DemoWhileSettingUp() {
   );
 }
 
+/** A change that isn't stored yet: only this window has it. */
+function SaveFailedBanner() {
+  if (!saveFailed.value) return null;
+  return (
+    <div class="keybanner problem" role="alert">
+      <Icon name="download" size={16} />
+      <span>
+        Your last change isn’t saved: this device wouldn’t store it. Its storage may be full. Keep
+        Ours open until this message goes.{' '}
+        <button type="button" class="linkbtn" onClick={() => void retrySave()}>
+          Try again
+        </button>
+      </span>
+    </div>
+  );
+}
+
+/** Changes the server wouldn't take: what they are, why, and what to do. */
+function RefusedBanner() {
+  const [busy, setBusy] = useState(false);
+  const list = refused.value;
+  if (!list.length) return null;
+  return (
+    <div class="keybanner problem" role="status">
+      <Icon name="lock" size={16} />
+      <div>
+        {refusedText(list, nameOf(partner.value)).map((text) => (
+          <p key={text}>{text}</p>
+        ))}
+        {list.some((r) => r.reason !== 'too_large') && (
+          <button
+            type="button"
+            class="linkbtn"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              await retryRefused()?.catch(() => {});
+              setBusy(false);
+              if (!refused.value.length) toast('Saved to your space.');
+              else if (syncStatus.value === 'offline') toast('You seem to be offline.');
+              else toast('Still not accepted.');
+            }}
+          >
+            {busy ? 'Trying…' : 'Try again'}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Records from a newer version of the app are waiting: updating reads them. */
 function HeldBanner() {
   if (!heldForUpdate.value || needsNewKeys.value || updateReady.value) return null;
   return (
@@ -532,6 +600,27 @@ function PhraseBanner() {
         </span>
       </div>
     );
+  if (backupMissing.value)
+    return (
+      <div class="keybanner" role="status">
+        <Icon name="lock" size={16} />
+        <span>
+          You haven’t saved a recovery phrase. If you lose this device, nobody can get your private
+          plans back.{' '}
+          <button
+            type="button"
+            class="linkbtn"
+            onClick={() => {
+              void saveSetup({ step: 'recovery', joined: false, only: true });
+              startRequested.value = true;
+              location.hash = 'start';
+            }}
+          >
+            Save it now
+          </button>
+        </span>
+      </div>
+    );
   if (!phraseStale.value || needsNewKeys.value) return null;
   return (
     <div class="keybanner" role="status">
@@ -544,8 +633,43 @@ function PhraseBanner() {
   );
 }
 
+/** A part of the app whose files didn't arrive (offline, or a new version replaced them). */
+class LoadGuard extends Component<{ children: ComponentChildren }, { failed: boolean }> {
+  override state = { failed: false };
+  static override getDerivedStateFromError() {
+    return { failed: true };
+  }
+  override componentDidCatch(err: unknown) {
+    reportError(err);
+  }
+  override render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <section class="card">
+        <h2 class="h3">This part of Ours didn’t load</h2>
+        <p class="d">
+          You may be offline, or a new version has replaced it. Your plans and lists are safe.
+        </p>
+        <button type="button" class="btn primary" onClick={() => location.reload()}>
+          Load it again
+        </button>
+      </section>
+    );
+  }
+}
+
+const TITLES: Record<Tab, string> = {
+  plan: 'Plan',
+  lists: 'Lists',
+  checkin: 'Check-in',
+  settings: 'Settings',
+  inbox: 'Waiting on you',
+  search: 'Search',
+};
+
 export function App() {
-  useEffect(() => {
+  // Before the first paint: a shortcut pressed as soon as the page shows works.
+  useLayoutEffect(() => {
     syncFromHash();
     afterAdd.value = () => go('plan');
     const onHash = () => {
@@ -651,7 +775,10 @@ export function App() {
   // Signed in but not set up yet (no space, or no keys on this device): onboarding only.
   const settingUp = acct === 'needs-profile' || acct === 'needs-keys';
   const onboarding =
-    startRequested.value || joinedWithAccount.value || (settingUp && !demoRequested.value);
+    startRequested.value ||
+    !!setup.value ||
+    acct === 'loading' ||
+    (settingUp && !demoRequested.value);
   const View = {
     plan: PlanView,
     lists: ListsView,
@@ -666,28 +793,62 @@ export function App() {
     <StartView
       onFinished={() => {
         startRequested.value = false;
-        void finishJoinedFlow();
+        void saveSetup(null);
         go('plan');
       }}
     />
   ) : (
     <View />
   );
-  const demo = mode.value === 'demo';
+  const inSetup = !!setup.value;
+  useEffect(() => {
+    // Setup has its own address, so the tabs lead out of it.
+    if (!inSetup) return;
+    startRequested.value = true;
+    if (location.hash !== '#start') history.replaceState(null, '', '#start');
+  }, [inSetup]);
+  useEffect(() => {
+    // Turned out not to be signed in, after the page was already up: the demo.
+    if (acct === 'none' && !startRequested.peek() && store.peek().entries.length === 0) seedDemo();
+  }, [acct]);
+  const demo = mode.value === 'demo' && (acct === 'none' || demoRequested.value);
+  const title = onboarding ? 'Set up' : TITLES[tab.value];
+  useEffect(() => {
+    document.title = `${title} · Ours${demo && !onboarding ? ' demo' : ''}`;
+  }, [title, demo, onboarding]);
   const status = syncStatus.value;
-  const statusText = demo
-    ? 'Demo'
-    : status === 'synced'
-      ? 'Synced'
-      : status === 'syncing'
-        ? 'Syncing'
-        : status === 'offline'
-          ? 'Offline'
-          : 'Sync problem';
+  // Nothing to say about syncing until this device is set up.
+  const quiet = mode.value === 'demo' && !demo;
+  const statusText = quiet
+    ? ''
+    : demo
+      ? 'Demo'
+      : saveFailed.value
+        ? 'Not saved'
+        : status === 'synced' && refused.value.length
+          ? 'Not all synced'
+          : status === 'synced'
+            ? 'Synced'
+            : status === 'syncing'
+              ? 'Syncing'
+              : status === 'offline'
+                ? 'Offline'
+                : 'Sync problem';
 
   return (
     <>
-      <a class="skip-link" href="#main">
+      {/* biome-ignore lint/a11y/useValidAnchor: a skip link to #main; the click only keeps the address, which names the open view */}
+      <a
+        class="skip-link"
+        href="#main"
+        onClick={(e) => {
+          // The address says which view is open, so it stays as it is.
+          e.preventDefault();
+          const main = document.getElementById('main');
+          main?.focus({ preventScroll: true });
+          main?.scrollIntoView({ block: 'start' });
+        }}
+      >
         Skip to content
       </a>
       <div class="shell">
@@ -711,14 +872,16 @@ export function App() {
               <Avatar slot={me} />
               <Avatar slot={p} />
             </span>
-            <span>
-              <b>
-                {n[me]} &amp; {n[p]}
-              </b>
-              <br />
-              {demo ? `Viewing as ${n[me]}` : `Signed in as ${n[me]}`}
-            </span>
-            <span class="demo" role={demo ? undefined : 'status'}>
+            {!quiet && (
+              <span>
+                <b>
+                  {n[me]} &amp; {n[p]}
+                </b>
+                <br />
+                {demo ? `Viewing as ${n[me]}` : `Signed in as ${n[me]}`}
+              </span>
+            )}
+            <span class="demo" role={demo ? undefined : 'status'} hidden={quiet}>
               {demo ? 'Demo · sample data' : statusText}
             </span>
           </div>
@@ -729,7 +892,7 @@ export function App() {
               <LogoMark size={26} />
               ours
             </a>
-            <span class="demo" role={demo ? undefined : 'status'}>
+            <span class="demo" role={demo ? undefined : 'status'} hidden={quiet}>
               {statusText}
             </span>
             <SearchLink variant="top" />
@@ -739,15 +902,19 @@ export function App() {
               <Avatar slot={p} />
             </span>
           </div>
+          <SaveFailedBanner />
           <UpdateBanner />
           <KeyLinkPrompt />
           <JoinInsteadPrompt />
           <NewKeysBanner />
           <HeldBanner />
+          <RefusedBanner />
           <DemoWhileSettingUp />
           <RotationBanner />
-          <PhraseBanner />
-          <Suspense fallback={<p class="nothing">Loading…</p>}>{content}</Suspense>
+          {!onboarding && <PhraseBanner />}
+          <LoadGuard key={onboarding ? 'start' : tab.value}>
+            <Suspense fallback={<p class="nothing">Loading…</p>}>{content}</Suspense>
+          </LoadGuard>
         </main>
       </div>
       <nav class="tabbar" aria-label="Main">

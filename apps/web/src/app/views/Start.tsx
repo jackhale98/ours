@@ -19,36 +19,48 @@ import {
   checkPartner,
   createSpace,
   currentSafetyCode,
+  deleteAccount,
+  endedSession,
+  forgetEnded,
   invitePartner,
-  joinedWithAccount,
   me,
   pendingInvite,
-  phraseStale,
   restoreFromPhrase,
+  retryRestore,
+  type Setup,
+  SignedInButNotLoaded,
   saveBackup,
+  saveSetup,
   setPendingInvite,
+  setup,
   signInErrorText,
   signInLink,
   signInWithLink,
   signInWithPasskey,
+  signOut,
   startEmail,
+  startingName,
+  syncNow,
   unlockThisDevice,
   verifyCode,
   verifyEmail,
 } from '../../account/session';
 import { mountTurnstile, turnstileEnabled } from '../../account/turnstile';
 import { HAS_API } from '../../config';
+import { nameOf, partner, settings } from '../model';
 import { type PastedLink, PasteLink } from '../pastelink';
 import { PhraseWords } from '../phrase';
 import { ScanLink } from '../scan';
-import { Icon, toast } from '../ui';
+import { copyLink, Icon, TapAgain, toast } from '../ui';
 
 const errorText = (err: unknown) =>
-  err instanceof ApiError
-    ? err.message
-    : err instanceof Error && err.name === 'NotAllowedError'
-      ? 'Cancelled.'
-      : 'Something went wrong. Try again.';
+  err instanceof SignedInButNotLoaded
+    ? signInErrorText(err)
+    : err instanceof ApiError
+      ? err.message
+      : err instanceof Error && err.name === 'NotAllowedError'
+        ? 'Cancelled.'
+        : 'Something went wrong. Try again.';
 
 function Busy({ busy, children }: { busy: boolean; children: preact.ComponentChildren }) {
   return <span aria-live="polite">{busy ? 'Working…' : children}</span>;
@@ -186,6 +198,40 @@ function CodeForm({ email }: { email: string }) {
   );
 }
 
+/** Why this device is signed out, when nobody signed out on it, and what's left here. */
+function SessionEnded() {
+  const ended = endedSession.value;
+  if (!ended) return null;
+  const n = ended.unsent;
+  return (
+    <section class="card" aria-labelledby="ended-h">
+      <h2 class="h3" id="ended-h">
+        You were signed out on this device
+      </h2>
+      <p class="d">
+        It was removed from another device, or not used for a long time. Your plans and keys were
+        taken off it. Everything that had synced is safe in your account.
+      </p>
+      {n > 0 && (
+        <>
+          <p class="d">
+            {n === 1 ? 'One change was' : `${n} changes were`} never sent.{' '}
+            {n === 1 ? 'It’s' : 'They’re'} still here, encrypted. Sign in and get your keys back,
+            and {n === 1 ? 'it' : 'they'}’ll be sent.
+          </p>
+          <TapAgain
+            class="linkbtn"
+            again={n === 1 ? 'Tap again to delete it' : 'Tap again to delete them'}
+            onConfirm={() => void forgetEnded().then(() => toast('Deleted from this device.'))}
+          >
+            {n === 1 ? 'Delete the unsent change' : 'Delete the unsent changes'}
+          </TapAgain>
+        </>
+      )}
+    </section>
+  );
+}
+
 function SignIn() {
   const [, setInviteAdded] = useState(0);
   const useLink = async (link: PastedLink) => {
@@ -255,6 +301,7 @@ function SignIn() {
   }
   return (
     <>
+      <SessionEnded />
       <section class="card">
         <h2 class="h3">{joining ? 'Join your partner' : 'Sign in or create an account'}</h2>
         <form
@@ -314,11 +361,15 @@ function SignIn() {
         <button
           type="button"
           class="btn"
+          disabled={busy}
           onClick={async () => {
+            setBusy(true);
             try {
               await signInWithPasskey();
             } catch (err) {
               toast(errorText(err));
+            } finally {
+              setBusy(false);
             }
           }}
         >
@@ -423,8 +474,17 @@ function Recovery({ onDone }: { onDone: () => void }) {
 
 /* ---------- invite + safety code ---------- */
 
-function SafetyCode({ partner }: { partner: string }) {
+function SafetyCode() {
   const code = currentSafetyCode();
+  // Their name arrives with the shared settings, a moment after joining.
+  const named = !!settings.value.members?.[partner.value];
+  const who = named ? nameOf(partner.value) : 'your partner';
+  useEffect(() => {
+    if (named) return;
+    void syncNow();
+    const t = setInterval(() => void syncNow(), 3000);
+    return () => clearInterval(t);
+  }, [named]);
   return (
     <section class="card">
       <h2 class="h3">Compare your safety code</h2>
@@ -432,8 +492,8 @@ function SafetyCode({ partner }: { partner: string }) {
         <span class="code big">{code}</span>
       </p>
       <p class="d">
-        Look at {partner}’s phone. If you both see the same numbers, nobody tampered with your
-        invite. If they differ, don’t use this space: make a new invite in person.
+        Look at {who}’s phone. If you both see the same numbers, nobody tampered with your invite.
+        If they differ, don’t use this space: make a new invite in person.
       </p>
     </section>
   );
@@ -442,11 +502,14 @@ function SafetyCode({ partner }: { partner: string }) {
 function Invite({ onDone }: { onDone: () => void }) {
   const [link, setLink] = useState<string | null>(null);
   const [joined, setJoined] = useState(false);
-  useEffect(() => {
+  const [failed, setFailed] = useState<string | null>(null);
+  const make = () => {
+    setFailed(null);
     invitePartner()
       .then(setLink)
-      .catch((err) => toast(errorText(err)));
-  }, []);
+      .catch((err) => setFailed(errorText(err)));
+  };
+  useEffect(make, []);
   useEffect(() => {
     if (joined) return;
     const t = setInterval(async () => {
@@ -457,7 +520,7 @@ function Invite({ onDone }: { onDone: () => void }) {
   if (joined) {
     return (
       <>
-        <SafetyCode partner="your partner" />
+        <SafetyCode />
         <button type="button" class="btn primary big" onClick={onDone}>
           Done
         </button>
@@ -478,28 +541,32 @@ function Invite({ onDone }: { onDone: () => void }) {
             type="button"
             class="btn sm"
             onClick={async () => {
-              try {
-                const nav: { share?: (d: ShareData) => Promise<void>; clipboard: Clipboard } =
-                  navigator;
-                if (nav.share) await nav.share({ title: 'Join me on Ours', url: link });
-                else {
-                  await nav.clipboard.writeText(link);
-                  toast('Link copied.');
-                }
-              } catch {
-                // share cancelled
-              }
+              const nav: { share?: (d: ShareData) => Promise<void> } = navigator;
+              if (nav.share)
+                await nav.share({ title: 'Join me on Ours', url: link }).catch(() => {});
+              else await copyLink(link);
             }}
           >
             {'share' in navigator ? 'Share' : 'Copy'}
           </button>
         </div>
+      ) : failed ? (
+        <>
+          <p class="formerr" role="alert">
+            Couldn’t make a link. {failed}
+          </p>
+          <button type="button" class="btn" onClick={make}>
+            Try again
+          </button>
+        </>
       ) : (
         <p class="d">Making a link…</p>
       )}
-      <p class="d small" aria-live="polite">
-        Waiting for them to join. When they do, you’ll both see a safety code to compare.
-      </p>
+      {link && (
+        <p class="d small" aria-live="polite">
+          Waiting for them to join. When they do, you’ll both see a safety code to compare.
+        </p>
+      )}
       <button type="button" class="linkbtn" onClick={onDone}>
         Do this later
       </button>
@@ -509,10 +576,33 @@ function Invite({ onDone }: { onDone: () => void }) {
 
 /* ---------- name + create / join ---------- */
 
-function Profile({ onCreated }: { onCreated: (joined: boolean) => void }) {
+/** Signed in with the wrong address: the way back. */
+function OtherAccount() {
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      type="button"
+      class="linkbtn"
+      disabled={busy}
+      onClick={() => {
+        setBusy(true);
+        void signOut();
+      }}
+    >
+      {busy ? 'Signing out…' : 'Use a different account'}
+    </button>
+  );
+}
+
+function Profile() {
   const [, setInviteAdded] = useState(0);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    // Tried before, and the answer never came: carry on with the same name.
+    void startingName().then((n) => n && setName((typed) => typed || n));
+  }, []);
   const joining = !!pendingInvite();
   const acct = account.value;
   const signedInAs = 'session' in acct ? acct.session.user.email : null;
@@ -531,12 +621,12 @@ function Profile({ onCreated }: { onCreated: (joined: boolean) => void }) {
           const n = name.trim();
           if (!n) return;
           setBusy(true);
+          setError(null);
           try {
             if (joining) await acceptInvite(n);
             else await createSpace(n);
-            onCreated(joining);
           } catch (err) {
-            toast(errorText(err));
+            setError(errorText(err));
           } finally {
             setBusy(false);
           }
@@ -556,22 +646,43 @@ function Profile({ onCreated }: { onCreated: (joined: boolean) => void }) {
           />
         </div>
         <p class="d small">Shown to your partner. It’s encrypted like everything else.</p>
+        {error && (
+          <p class="formerr" role="alert">
+            {error}
+          </p>
+        )}
         <button class="btn primary big" type="submit" disabled={busy}>
           <Busy busy={busy}>{joining ? 'Join' : 'Create our space'}</Busy>
         </button>
       </form>
-      {!joining && (
-        <PasteLink
-          label="Joining your partner? Paste their invite link"
-          hint={PASTE_HINT}
-          accept={['join']}
-          onLink={(link) => {
-            if (link.kind !== 'join') return;
-            setPendingInvite(link.fragment);
+      <PasteLink
+        label={
+          joining ? 'Use a different invite link' : 'Joining your partner? Paste their invite link'
+        }
+        hint={joining ? `An invite works once, for 24 hours. ${PASTE_HINT}` : PASTE_HINT}
+        accept={['join']}
+        onLink={(link) => {
+          if (link.kind !== 'join') return;
+          setPendingInvite(link.fragment);
+          setError(null);
+          setInviteAdded((n) => n + 1);
+        }}
+      />
+      {joining && (
+        <button
+          type="button"
+          class="linkbtn"
+          disabled={busy}
+          onClick={() => {
+            setPendingInvite(null);
+            setError(null);
             setInviteAdded((n) => n + 1);
           }}
-        />
+        >
+          Start our own space instead
+        </button>
       )}
+      <OtherAccount />
     </section>
   );
 }
@@ -615,11 +726,15 @@ function RestoreKeys() {
         <button
           type="button"
           class="btn primary"
+          disabled={busy}
           onClick={async () => {
+            setBusy(true);
             try {
               await acceptDeviceLink(link);
             } catch (err) {
               toast(errorText(err));
+            } finally {
+              setBusy(false);
             }
           }}
         >
@@ -686,28 +801,64 @@ function RestoreKeys() {
           <Busy busy={busy}>Unlock</Busy>
         </button>
       </form>
+      <details>
+        <summary>Can’t get your keys back?</summary>
+        <div class="stack gap">
+          <p class="d">
+            Without another device or your phrase, nobody can open what you kept private, including
+            us.{' '}
+            {(me.value?.spaces[0]?.members.length ?? 0) > 1
+              ? 'Your partner still has everything you shared. To start over, delete this account, sign up again, and ask them for a new invite.'
+              : 'To start over, delete this account and sign up again.'}
+          </p>
+          <div class="btnrow">
+            <TapAgain
+              class="btn sm danger"
+              disabled={busy}
+              again="Tap again: delete the account"
+              onConfirm={() => {
+                setBusy(true);
+                void deleteAccount().catch((err) => {
+                  setBusy(false);
+                  toast(errorText(err));
+                });
+              }}
+            >
+              Delete this account
+            </TapAgain>
+          </div>
+        </div>
+      </details>
+      <OtherAccount />
     </section>
   );
 }
 
 /* ---------- the flow ---------- */
 
-type Step = 'auto' | 'recovery' | 'invite' | 'joined' | 'passkey';
+/** Signed in, but the account couldn't be loaded. */
+function NotLoaded() {
+  return (
+    <section class="card">
+      <h2 class="h3">Your account didn’t load</h2>
+      <p class="d">
+        Ours couldn’t be reached. Check your connection. It tries again when you’re back online.
+      </p>
+      <button type="button" class="btn primary" onClick={() => void retryRestore()}>
+        Try again
+      </button>
+    </section>
+  );
+}
 
 export function StartView({ onFinished }: { onFinished: () => void }) {
-  const [step, setStep] = useState<Step>('auto');
-  const [joined, setJoined] = useState(false);
   const state = account.value;
-  // Joined a partner with an existing account: a new recovery phrase (the
-  // old one doesn't hold the new space's keys), then compare safety codes.
-  const rejoined = joinedWithAccount.value;
-  useEffect(() => {
-    // Cleared when the flow finishes (App), so the flow stays up until then.
-    if (!rejoined) return;
-    setJoined(true);
-    // After a reload with the new phrase already saved: straight to the code.
-    setStep(phraseStale.value ? 'recovery' : 'joined');
-  }, [rejoined]);
+  // Kept on the device, so a reload carries on at the same step.
+  const at = state.status === 'ready' ? setup.value : null;
+  const step = at?.step;
+  const next = (to: Setup['step']) => {
+    if (at) void saveSetup({ ...at, step: to });
+  };
 
   let body: preact.ComponentChildren;
   if (!HAS_API) {
@@ -723,14 +874,23 @@ export function StartView({ onFinished }: { onFinished: () => void }) {
       </section>
     );
   } else if (step === 'recovery') {
-    body = <Recovery onDone={() => setStep(joined ? 'joined' : 'invite')} />;
+    body = (
+      <Recovery
+        onDone={() => {
+          if (at?.only) {
+            toast('Recovery phrase saved.');
+            onFinished();
+          } else next(at?.joined ? 'joined' : 'invite');
+        }}
+      />
+    );
   } else if (step === 'invite') {
-    body = <Invite onDone={() => setStep('passkey')} />;
+    body = <Invite onDone={() => next('passkey')} />;
   } else if (step === 'joined') {
     body = (
       <>
-        <SafetyCode partner="your partner" />
-        <button type="button" class="btn primary big" onClick={() => setStep('passkey')}>
+        <SafetyCode />
+        <button type="button" class="btn primary big" onClick={() => next('passkey')}>
           Done
         </button>
       </>
@@ -768,18 +928,11 @@ export function StartView({ onFinished }: { onFinished: () => void }) {
   } else if (signInLink.value && state.status === 'none') {
     body = <ConfirmSignIn />;
   } else if (state.status === 'loading') {
-    body = <p class="nothing">Loading…</p>;
+    body = state.failed ? <NotLoaded /> : <p class="nothing">Loading your account…</p>;
   } else if (state.status === 'none') {
     body = <SignIn />;
   } else if (state.status === 'needs-profile') {
-    body = (
-      <Profile
-        onCreated={(wasJoin) => {
-          setJoined(wasJoin);
-          setStep('recovery');
-        }}
-      />
-    );
+    body = <Profile />;
   } else if (state.status === 'needs-keys') {
     body = <RestoreKeys />;
   } else {

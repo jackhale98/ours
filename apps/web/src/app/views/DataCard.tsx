@@ -2,6 +2,7 @@
 /** Settings → Your data: export (readable, encrypted, calendar) and import. */
 import { normalizePhrase } from '@ours/core/crypto';
 import { useRef, useState } from 'preact/hooks';
+import { ApiError } from '../../account/api';
 import { isCurrentPhrase } from '../../account/session';
 import {
   calendarExport,
@@ -14,7 +15,7 @@ import {
 import { mode } from '../model';
 import { seedDemo } from '../seed';
 import { today } from '../select';
-import { Icon, toast } from '../ui';
+import { Icon, TapAgain, toast } from '../ui';
 
 function download(name: string, type: string, text: string) {
   const url = URL.createObjectURL(new Blob([text], { type }));
@@ -35,6 +36,7 @@ function summarise(s: ImportSummary): string {
     [s.notes, 'note'],
     [s.calendars, 'calendar'],
     [s.other, 'check-in'],
+    [s.startingPoints, 'starting point'],
   ]
     .filter(([n]) => (n as number) > 0)
     .map(([n, w]) => `${n} ${w}${n === 1 ? '' : 's'}`);
@@ -45,7 +47,6 @@ export function DataCard() {
   const demo = mode.value === 'demo';
   const [asking, setAsking] = useState<Asking>(null);
   const [phrase, setPhrase] = useState('');
-  const [resetArmed, setResetArmed] = useState(false);
   const [pending, setPending] = useState<{
     summary: ImportSummary;
     apply: () => Promise<number>;
@@ -87,8 +88,14 @@ export function DataCard() {
         setAsking(null);
         setPhrase('');
         toast('Encrypted backup downloaded. It opens only with this recovery phrase.');
-      } catch {
-        toast('Those words aren’t a valid recovery phrase.');
+      } catch (err) {
+        toast(
+          !(err instanceof ApiError)
+            ? 'The backup couldn’t be made. Try again.'
+            : err.status === 404
+              ? 'You haven’t saved a recovery phrase yet. Make one under Privacy first.'
+              : 'Couldn’t check the phrase. Connect to the internet and try again.',
+        );
       }
     } else if (asking?.for === 'import') {
       await doImport(asking.text, words);
@@ -163,21 +170,16 @@ export function DataCard() {
           }}
         />
         {demo && (
-          <button
-            type="button"
+          <TapAgain
             class="btn sm ghost"
-            onClick={() => {
-              if (!resetArmed) {
-                setResetArmed(true);
-                return;
-              }
-              setResetArmed(false);
+            again="Tap again to reset"
+            onConfirm={() => {
               seedDemo();
               toast('Demo data reset.');
             }}
           >
-            {resetArmed ? 'Tap again to reset' : 'Reset demo data'}
-          </button>
+            Reset demo data
+          </TapAgain>
         )}
       </div>
       {pending && (

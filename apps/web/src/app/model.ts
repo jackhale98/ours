@@ -279,6 +279,12 @@ export function loadEntries(viewerSlot: Slot, entries: Entry[]): void {
   store.value = { v: 2, viewer: viewerSlot, space_key: store.value.space_key, entries };
 }
 
+/** Empties the store (signing out), so an account's records never pass for the demo's. */
+export function clearStore(): void {
+  removedAt.clear();
+  store.value = { v: 2, viewer: 'a', space_key: toBase64Url(generateKey()), entries: [] };
+}
+
 export function setViewer(slot: Slot): void {
   if (backend.mode !== 'demo') return; // a real device is always its owner
   store.value = { ...store.value, viewer: slot };
@@ -427,11 +433,18 @@ export function setEventPrivacy(id: string, busy: boolean): string {
   const data = e.rec.data;
   if ((data.privacy === 'busy') === busy) return id;
   const comments = commentsFor(id).map((c) => c.rec.data as Data<'comment'>);
-  deleteEvent(id);
-  const newId = createEvent({ ...data, privacy: busy ? 'busy' : 'full' });
-  for (const c of comments) {
-    put('comment', { ...c, parent_id: newId }, { scope: busy ? 'user' : 'space' });
-  }
+  let newId = id;
+  bulk(() => {
+    deleteEvent(id);
+    newId = createEvent({ ...data, privacy: busy ? 'busy' : 'full' });
+    for (const c of comments) {
+      put('comment', { ...c, parent_id: newId }, { scope: busy ? 'user' : 'space' });
+    }
+    // Its checklists stay with it, "days before" and all.
+    for (const l of byKind('list'))
+      if (l.rec.kind === 'list' && l.rec.data.plan_id === id)
+        update<'list'>(l.id, { plan_id: newId });
+  });
   return newId;
 }
 

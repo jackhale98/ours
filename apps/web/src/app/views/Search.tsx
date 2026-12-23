@@ -107,6 +107,16 @@ export function Result({ hit }: { hit: Hit }) {
           </span>
         </button>
       );
+    case 'gone':
+      return (
+        <div class="find-row still">
+          <Icon name="x" size={16} />
+          <span>
+            <b>{hit.title}</b>
+            <span class="small muted">Removed · was {hit.when}</span>
+          </span>
+        </div>
+      );
     case 'import':
       return (
         <button

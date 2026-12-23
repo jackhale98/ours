@@ -7,7 +7,7 @@
  */
 import { useEffect, useState } from 'preact/hooks';
 import { account, checkPartner, invitePartner } from '../account/session';
-import { Icon, toast } from './ui';
+import { copyLink, Icon, toast } from './ui';
 
 /** Signed in, and nobody has joined the space yet. */
 export const partnerMissing = () => {
@@ -23,6 +23,7 @@ export function PartnerInvite() {
     if (!link) return;
     const t = setInterval(async () => {
       if (await checkPartner().catch(() => false)) {
+        clearInterval(t);
         toast('They’ve joined. Compare your safety codes in Settings.');
       }
     }, 5000);
@@ -41,15 +42,9 @@ export function PartnerInvite() {
   };
   const share = async () => {
     if (!link) return;
-    try {
-      if (navigator.share) await navigator.share({ title: 'Join me on Ours', url: link });
-      else {
-        await navigator.clipboard.writeText(link);
-        toast('Link copied.');
-      }
-    } catch {
-      // Share sheet closed.
-    }
+    if (navigator.share)
+      await navigator.share({ title: 'Join me on Ours', url: link }).catch(() => {});
+    else await copyLink(link);
   };
 
   return (
