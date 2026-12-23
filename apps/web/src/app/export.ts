@@ -34,6 +34,9 @@ import {
   partner,
   put,
   type Slot,
+  settings,
+  update,
+  updateSettings,
   viewer,
   visible,
 } from './model';
@@ -134,6 +137,8 @@ export interface ImportSummary {
   notes: number;
   calendars: number;
   other: number;
+  /** Starting points for lists, saved from your own. */
+  startingPoints: number;
   /** Already here (or deleted here since), from another space, or invalid. */
   skipped: number;
 }
@@ -180,6 +185,35 @@ function parentOf(e: { kind: Kind; data: Record<string, unknown> }): string | nu
       : e.kind === 'cal_snapshot'
         ? String(e.data.calendar_id)
         : null;
+}
+
+type StartingPoint = NonNullable<Data<'settings'>['list_templates']>[number];
+/** As many as the schema keeps. */
+const MAX_STARTING_POINTS = 12;
+
+/** The starting points in an export's settings that aren't here, as many as there's room for. */
+function newStartingPoints(from: Pick<Data<'settings'>, 'list_templates'>): StartingPoint[] {
+  const here = settings.value.list_templates ?? [];
+  return (from.list_templates ?? [])
+    .filter((t) => !here.some((x) => x.id === t.id || x.name === t.name))
+    .slice(0, Math.max(0, MAX_STARTING_POINTS - here.length));
+}
+
+/** Adds saved starting points, each with its hidden list's new id. Returns how many. */
+function restoreStartingPoints(saved: StartingPoint[], ids: Map<string, string>): number {
+  // Checked again: one may have arrived by sync since the summary.
+  const fresh = newStartingPoints({ list_templates: saved });
+  if (!fresh.length) return 0;
+  updateSettings({
+    list_templates: [
+      ...(settings.value.list_templates ?? []),
+      ...fresh.map(({ list_id, ...t }) => {
+        const id = list_id ? (ids.get(list_id) ?? (findEntry(list_id) ? list_id : null)) : null;
+        return { ...t, ...(id ? { list_id: id } : {}) };
+      }),
+    ],
+  });
+  return fresh.length;
 }
 
 /**
@@ -246,6 +280,21 @@ export async function planImport(
     }
   };
 
+  // Starting points saved in the file and not here. They're shared settings, so
+  // only from this space, and only if its settings are gone: while they are
+  // here, a starting point that isn't in them was deleted. The items of one are in a hidden list only it can
+  // open: that list comes along with it, or not at all.
+  const inFile = entries.find((e) => e.item.kind === 'settings' && e.data);
+  const saved =
+    sameSpace && inFile && !known.has(inFile.item.id)
+      ? newStartingPoints(inFile.data as Data<'settings'>)
+      : [];
+  const stashes = new Set(
+    entries.filter((e) => e.item.kind === 'list' && e.data?.stash).map((e) => e.item.id),
+  );
+  const orphan = (id: string | null) =>
+    id !== null && stashes.has(id) && !saved.some((t) => t.list_id === id);
+
   const ok: Parsed[] = [];
   let skipped = 0;
   for (const { item, data } of entries) {
@@ -253,6 +302,8 @@ export async function planImport(
     if (
       !data ||
       known.has(item.id) ||
+      orphan(item.id) ||
+      orphan(parentOf({ kind: item.kind, data })) ||
       // Children of something neither here nor in the file go nowhere.
       shared === null ||
       (shared && !sameSpace) ||
@@ -277,7 +328,10 @@ export async function planImport(
     return false;
   });
 
-  const count = (k: Kind) => plan.filter((e) => e.kind === k).length;
+  // Items of a saved starting point aren't on any list to look at.
+  const count = (k: Kind) =>
+    plan.filter((e) => e.kind === k && !stashes.has(e.id) && !stashes.has(parentOf(e) ?? ''))
+      .length;
   const summary: ImportSummary = {
     plans: count('event'),
     lists: count('list'),
@@ -285,6 +339,7 @@ export async function planImport(
     notes: count('comment'),
     calendars: count('calendar'),
     other: count('checkin'),
+    startingPoints: saved.length,
     skipped,
   };
 
@@ -306,9 +361,10 @@ export async function planImport(
     const order: Kind[] = [
       'list',
       'calendar',
+      // Before plans: a plan can name the idea it came from.
+      'item',
       'event',
       'checkin',
-      'item',
       'comment',
       'cal_snapshot',
     ];
@@ -317,7 +373,12 @@ export async function planImport(
       let id: string;
       if (kind === 'event') {
         // createEvent writes private plans under the personal key with a fresh busy marker.
-        id = createEvent({ ...(e.data as Data<'event'>), stub_id: null });
+        const d = e.data as Data<'event'>;
+        id = createEvent({
+          ...d,
+          stub_id: null,
+          ...(d.from_item ? { from_item: mapped(d.from_item) } : {}),
+        });
       } else if (kind === 'item' || kind === 'comment' || kind === 'cal_snapshot') {
         const raw = String(parentOf(e));
         const scope = parentScope(raw);
@@ -373,6 +434,13 @@ export async function planImport(
           todo = left;
         }
       }
+      // A plan's checklist follows it to its new id; lists are written first.
+      for (const e of plan) {
+        const id = ids.get(e.id);
+        const planId = e.kind === 'list' ? (e.data as Data<'list'>).plan_id : null;
+        if (id && planId && ids.has(planId)) update<'list'>(id, { plan_id: mapped(planId) });
+      }
+      written += restoreStartingPoints(saved, ids);
     });
     // Rebuild the shared copy of each restored calendar from its private one.
     for (const e of plan)

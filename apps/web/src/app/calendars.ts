@@ -6,7 +6,7 @@
  * that is either full or busy-only, depending on what the partner may see.
  */
 import { type IcsCalendar, icsOccurrences, parseIcs } from '@ours/core/ics';
-import { type CalSnapshotData, MAX_SNAPSHOT_ITEMS } from '@ours/core/schema';
+import { type CalSnapshotData, MAX_CIPHERTEXT_BYTES, MAX_SNAPSHOT_ITEMS } from '@ours/core/schema';
 import { addDays, toInstant, toWall } from '@ours/core/time';
 import {
   byKind,
@@ -43,13 +43,45 @@ export interface ImportResult {
 
 type Item = CalSnapshotData['items'][number];
 
+/**
+ * Most bytes the events of one snapshot may take. The server refuses a record
+ * over MAX_CIPHERTEXT_BYTES, and the whole calendar would then disappear; the
+ * rest is left for the calendar's name and dates, padding and encryption.
+ */
+const MAX_ITEM_BYTES = MAX_CIPHERTEXT_BYTES - 4096;
+const encoder = new TextEncoder();
+
+/** The soonest events that fit in one record. */
+function fitting(items: Item[]): Item[] {
+  let bytes = 0;
+  const n = items.findIndex((i) => {
+    bytes += encoder.encode(JSON.stringify(i)).length + 1;
+    return bytes > MAX_ITEM_BYTES;
+  });
+  return items.slice(0, n < 0 ? MAX_SNAPSHOT_ITEMS : Math.min(n, MAX_SNAPSHOT_ITEMS));
+}
+
+/**
+ * Times on this device's clock; or in UTC when the clock can't tell them
+ * apart (the hour that happens twice when the clocks go back), or the event
+ * would seem to end before it starts.
+ */
+function wallTimes(start: number, end: number): Pick<Item, 'start' | 'end' | 'tz'> {
+  const here = { start: toWall(start, zone), end: toWall(end, zone), tz: zone };
+  const exact = (wall: string, at: number) =>
+    toInstant(wall, zone) === Math.floor(at / 60_000) * 60_000;
+  return exact(here.start, start) && exact(here.end, end)
+    ? here
+    : { start: toWall(start, 'UTC'), end: toWall(end, 'UTC'), tz: 'UTC' };
+}
+
 /** Expands a parsed calendar into snapshot items for the next SNAPSHOT_DAYS days. */
 export function snapshotItems(cal: IcsCalendar): { items: Item[]; truncated: boolean } {
   const first = today.value;
   const from = toInstant(`${first}T00:00`, zone);
   const to = toInstant(`${addDays(first, SNAPSHOT_DAYS)}T00:00`, zone);
   const occ = icsOccurrences(cal, from, to, zone, { max: MAX_SNAPSHOT_ITEMS + 1 });
-  const items: Item[] = occ.slice(0, MAX_SNAPSHOT_ITEMS).map((o) => {
+  const all = occ.map((o): Item => {
     const base: Item = o.all_day
       ? {
           start: o.localStart.slice(0, 10),
@@ -61,10 +93,8 @@ export function snapshotItems(cal: IcsCalendar): { items: Item[]; truncated: boo
           tz: null,
         }
       : {
-          start: toWall(o.start, zone),
-          end: toWall(Math.max(o.end, o.start), zone),
+          ...wallTimes(o.start, Math.max(o.end, o.start)),
           all_day: false,
-          tz: zone,
         };
     return {
       ...base,
@@ -73,7 +103,8 @@ export function snapshotItems(cal: IcsCalendar): { items: Item[]; truncated: boo
       ...(o.busy ? {} : { free: true as const }),
     };
   });
-  return { items, truncated: occ.length > MAX_SNAPSHOT_ITEMS };
+  const items = fitting(all);
+  return { items, truncated: items.length < all.length };
 }
 
 const busyOnly = (items: Item[]): Item[] =>
@@ -96,9 +127,10 @@ function snapshotsOf(calendarId: string): Entry[] {
 function writeSnapshots(
   calendarId: string,
   opts: ImportOptions,
-  items: Item[],
+  all: Item[],
   fetchedAt: number,
 ): void {
+  const items = fitting(all);
   remove(snapshotsOf(calendarId).map((e) => e.id));
   const t = today.value;
   const common = {

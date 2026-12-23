@@ -21,15 +21,25 @@ import {
   react,
   setArchived,
 } from '../lists';
-import { commentsFor, deleteEvent, findEntry, nameOf, partner, update, viewer } from '../model';
+import {
+  commentsFor,
+  deleteEvent,
+  type EventData,
+  findEntry,
+  nameOf,
+  partner,
+  update,
+  viewer,
+} from '../model';
 import { noticeProposal } from '../notices';
-import { askVerb, changeText, isMoveAsk, relDay, repeatText, today, whenText } from '../select';
+import { askVerb, changeText, isMoveAsk, planWhen, relDay, repeatText, today } from '../select';
 import { accept, ClashNote, decline, openEvent, SuggestTime } from '../sheets';
 import { Icon, Marker, toast } from '../ui';
 
-function eventWhen(d: { start: string; end: string; all_day: boolean; location: string | null }) {
+function eventWhen(d: EventData) {
   return (
-    whenText(d.start.slice(0, 10), d.all_day, d.start.slice(11), d.end.slice(11)) +
+    planWhen(d) +
+    (d.rrule ? ` · ${repeatText(d.rrule)}` : '') +
     (d.location ? ` · ${d.location}` : '')
   );
 }
@@ -227,7 +237,11 @@ function Current({ w, headRef }: { w: Waiting; headRef: { current: HTMLHeadingEl
           owner={d.owner}
           except={w.id}
         />
-        {note?.rec.kind === 'comment' && <p class="ask-note">{note.rec.data.text}</p>}
+        {note?.rec.kind === 'comment' && (
+          <p class="ask-note" data-own={from}>
+            {note.rec.data.text}
+          </p>
+        )}
         <div class="ask-actions">
           <button type="button" class="btn primary" onClick={() => accept(w.id)}>
             <Icon name="check" size={16} />
@@ -239,8 +253,8 @@ function Current({ w, headRef }: { w: Waiting; headRef: { current: HTMLHeadingEl
           <button type="button" class="btn ghost" onClick={() => openEvent(w.id)}>
             Reply or see details
           </button>
+          <SuggestTime id={w.id} />
         </div>
-        <SuggestTime id={w.id} />
       </>
     );
   }

@@ -9,7 +9,7 @@
 
 import type { IdeaLength, Reaction, Season } from '@ours/core/schema';
 import { useState } from 'preact/hooks';
-import { LENGTH_LABEL } from './freetime';
+import { ideaSlot, LENGTH_LABEL } from './freetime';
 import { itemSheet } from './itemopen';
 import {
   activeLists,
@@ -33,7 +33,7 @@ import {
 import { findEntry, nameOf, partner, remove, type Slot, update, viewer } from './model';
 import { REPEAT_CHOICES } from './planform';
 import { ReminderPicker } from './reminderpicker';
-import { fmtLong, fmtTime, nextFreeEvening, relDay, repeatText, today } from './select';
+import { fmtLong, fmtTime, relDay, repeatText, today } from './select';
 import { openEvent, openQuick } from './sheets';
 import { CloseButton, Icon, Marker, Sheet, Switch, toast, typeFirst } from './ui';
 
@@ -66,11 +66,23 @@ export const BEFORE_CHOICES = [
   [14, 'Two weeks before'],
 ] as const;
 
-/** "12.99", "12,99" or "12" as hundredths; null for nothing; NaN if it isn't a price. */
+/**
+ * "12.99", "12,99", "1,299.00", "1.299,00" or "1 299" as hundredths; null
+ * for nothing; NaN if it isn't a price. The last mark is the decimal one,
+ * unless three digits follow it ("1,299").
+ */
 export function parsePrice(text: string): number | null {
   const t = text.trim().replace(/[^\d.,]/g, '');
   if (!t) return null;
-  const m = /^(\d{1,9})(?:[.,](\d{1,2}))?$/.exec(t);
+  const last = Math.max(t.lastIndexOf('.'), t.lastIndexOf(','));
+  const grouped = last >= 0 && t.length - last - 1 === 3;
+  const whole = last < 0 || grouped ? t : t.slice(0, last);
+  const cents = last < 0 || grouped ? '' : t.slice(last + 1);
+  // Marks between thousands: only in the right places ("1,29" isn't twelve hundred).
+  if (/[.,]/.test(whole) && !/^\d{1,3}(?:([.,])\d{3})(?:\1\d{3})*$/.test(whole)) return Number.NaN;
+  const m = /^(\d{1,9})(?:\.(\d{1,2}))?$/.exec(
+    whole.replace(/[.,]/g, '') + (cents ? `.${cents}` : ''),
+  );
   if (!m) return Number.NaN;
   return Number(m[1]) * 100 + Number((m[2] ?? '').padEnd(2, '0') || 0);
 }
@@ -731,8 +743,7 @@ function IdeaActions({ item }: { item: ItemEntry }) {
               close();
               openQuick({
                 text: d.text,
-                date: nextFreeEvening(),
-                time: '19:00',
+                ...ideaSlot(d.length),
                 who: 'ours',
                 fromItem: item.id,
               });

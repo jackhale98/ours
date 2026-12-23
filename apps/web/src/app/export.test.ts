@@ -11,9 +11,22 @@ import {
   readableExport,
 } from './export';
 import {
+  allLists,
+  deleteStartingPoint,
+  dueOf,
+  type ItemEntry,
+  itemsOf,
+  type ListEntry,
+  listsForPlan,
+  planForIdea,
+  savedStartingPoints,
+  saveStartingPoint,
+} from './lists';
+import {
   addComment,
   createEvent,
   type EventData,
+  findEntry,
   loadEntries,
   put,
   remove,
@@ -291,5 +304,80 @@ describe('export and import', () => {
     sample();
     const cal = parseIcs(calendarExport());
     expect(cal.events.map((e) => e.title).sort()).toEqual(['Dinner at Rosa’s', 'Therapy']);
+  });
+});
+
+describe('what records point to comes along with them', () => {
+  const listNamed = (name: string) => allLists().find((l) => l.rec.data.name === name) as ListEntry;
+  const planNamed = (title: string) =>
+    visible.value.find((e) => e.rec.kind === 'event' && e.rec.data.title === title)?.id as string;
+
+  function trip() {
+    const plan = createEvent(
+      event('Lisbon', { start: '2027-05-10', end: '2027-05-14', all_day: true, tz: null }),
+    );
+    const packing = put('list', {
+      name: 'Packing',
+      kind: 'check',
+      private: false,
+      features: ['tick', 'due'],
+      plan_id: plan,
+    });
+    const item = { done: false, assignee: null, due: null, sort_key: 'm' } as const;
+    put('item', { ...item, list_id: packing, text: 'Passport', before_days: 2 });
+    const ideas = put('list', { name: 'Date ideas', kind: 'ideas', private: false });
+    const idea = put('item', { ...item, list_id: ideas, text: 'Fado night' });
+    createEvent(event('Fado', { from_item: idea }));
+    return { packing };
+  }
+
+  it('a plan’s checklist and the idea a plan came from', async () => {
+    trip();
+    const file = await readableExport();
+    loadEntries('a', []);
+    await applied(planImport(file));
+    const plan = planNamed('Lisbon');
+    expect(listsForPlan(plan).map((l) => l.rec.data.name)).toEqual(['Packing']);
+    const passport = itemsOf(listNamed('Packing').id)[0] as ItemEntry;
+    expect(dueOf(passport)).toBe('2027-05-08');
+    const idea = itemsOf(listNamed('Date ideas').id)[0] as ItemEntry;
+    expect(planForIdea(idea.id)?.id).toBe(planNamed('Fado'));
+  });
+
+  it('starting points you saved, with the items kept in them', async () => {
+    const { packing } = trip();
+    saveStartingPoint(findEntry(packing) as ListEntry, 'Our packing', true);
+    const file = await readableExport();
+    loadEntries('a', []);
+    const r = await applied(planImport(file));
+    // The hidden list isn't one of your lists.
+    expect(r.summary).toMatchObject({ lists: 2, items: 2, startingPoints: 1 });
+    const [point, ...rest] = savedStartingPoints();
+    expect(rest).toEqual([]);
+    expect(point?.label).toBe('Our packing');
+    expect(itemsOf(point?.listId as string).map((i) => i.rec.data.text)).toEqual(['Passport']);
+  });
+
+  it('one deleted since stays deleted, and leaves no hidden list behind', async () => {
+    const { packing } = trip();
+    saveStartingPoint(findEntry(packing) as ListEntry, 'Our packing', true);
+    const file = await readableExport();
+    deleteStartingPoint(savedStartingPoints()[0]?.id as string);
+    // Not known here as deleted either: only the settings say so.
+    await applied(planImport(file));
+    expect(savedStartingPoints()).toEqual([]);
+    expect(
+      store.value.entries.filter((e) => e.rec.kind === 'list' && e.rec.data.stash),
+    ).toHaveLength(0);
+  });
+
+  it('starting points of another space stay there', async () => {
+    const { packing } = trip();
+    saveStartingPoint(findEntry(packing) as ListEntry, 'Our packing', true);
+    const file = JSON.parse(await readableExport());
+    file.space_id = 'another-space';
+    loadEntries('a', []);
+    await applied(planImport(JSON.stringify(file)));
+    expect(savedStartingPoints()).toEqual([]);
   });
 });

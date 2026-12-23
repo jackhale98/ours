@@ -6,10 +6,19 @@
  * evenings and nobody should have to size them up front.
  */
 import { IDEA_LENGTHS, type IdeaLength } from '@ours/core/schema';
-import type { Interval } from '@ours/core/time';
+import { addDays, type Interval } from '@ours/core/time';
 import { useState } from 'preact/hooks';
 import { type ItemEntry, ideaLists, itemsOf } from './lists';
-import { fmtLong, fmtTime, freeStretches, hhmm, relDay } from './select';
+import {
+  dow,
+  fmtLong,
+  fmtTime,
+  freeStretches,
+  hhmm,
+  nextFreeEvening,
+  relDay,
+  today,
+} from './select';
 import { openQuick, sheet } from './sheets';
 import { CloseButton, Icon, Marker, Sheet } from './ui';
 
@@ -19,6 +28,32 @@ export const LENGTH_LABEL: Record<IdeaLength, string> = {
   half: 'Half a day',
   day: 'All day',
 };
+
+/**
+ * When to plan an idea, by how long it takes: the next evening you're both
+ * free, or for half a day or more, the next weekend day with room for it.
+ */
+export function ideaSlot(len: IdeaLength | null | undefined): {
+  date: string;
+  time: string;
+  minutes?: number;
+} {
+  const evening = { date: nextFreeEvening(), time: '19:00' };
+  if (!len) return evening;
+  const minutes = IDEA_LENGTHS[len];
+  if (minutes <= IDEA_LENGTHS.evening) return { ...evening, minutes };
+  for (let i = 0; i < 28; i++) {
+    const date = addDays(today.value, i);
+    if (dow(date) !== 0 && dow(date) !== 6) continue;
+    const room = freeStretches(date).find((w) => w.end - w.start >= minutes * 60_000);
+    if (!room) continue;
+    const from = hhmm(room.start);
+    // Not before 10 if the day allows it.
+    const late = (room.end - room.start) / 60_000 - minutes >= 120 && from < '10:00';
+    return { date, time: late ? '10:00' : from, minutes };
+  }
+  return { date: evening.date, time: '10:00', minutes };
+}
 
 function span(w: Interval): string {
   const mins = Math.round((w.end - w.start) / 60_000);

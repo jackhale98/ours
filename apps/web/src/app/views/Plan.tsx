@@ -3,7 +3,7 @@
 import { addDays } from '@ours/core/time';
 import { signal } from '@preact/signals';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { tasksFor, waiting } from '../inbox';
+import { tasksFor } from '../inbox';
 import { itemSheet } from '../itemopen';
 import { dueOf, dueText } from '../lists';
 import { commentsFor, nameOf, names, partner, viewer } from '../model';
@@ -17,17 +17,19 @@ import {
   countdowns,
   dayNum,
   dowShort,
+  emptyText,
   fmtLong,
   fmtTime,
   isMoveAsk,
   monDay,
   ownerLabel,
+  planWhen,
   type Row,
   routineWhileAway,
   shownDays,
   startOfWeek,
   today,
-  whenText,
+  yearNote,
 } from '../select';
 import {
   accept,
@@ -40,15 +42,15 @@ import {
   SuggestTime,
 } from '../sheets';
 import { CloseButton, Icon, Marker, MarkerKey, Sheet } from '../ui';
-import { MonthView, ViewSwitch, WeekView } from './Calendar';
+import { compact, MonthView, ViewSwitch, WeekView } from './Calendar';
 import { Result } from './Search';
 
 /** "Dec 9 – 15", or "Dec 28 – Jan 3" across months: short enough for the heading. */
 function shortRange(from: string): string {
   const to = addDays(from, 6);
   return from.slice(0, 7) === to.slice(0, 7)
-    ? `${monDay(from)} – ${Number(to.slice(8))}`
-    : `${monDay(from)} – ${monDay(to)}`;
+    ? `${monDay(from)} – ${Number(to.slice(8))}${yearNote(to)}`
+    : `${monDay(from)} – ${monDay(to)}${yearNote(to)}`;
 }
 
 /** "Next week", "In 5 weeks", "2 weeks ago": how far the agenda is from today. */
@@ -233,6 +235,10 @@ function MoreWhenSeen() {
   return <div ref={ref} class="agenda-end" aria-hidden="true" />;
 }
 
+/** How a plan's block is printed: solid, an outline until agreed, hatched when private. */
+export const blockInk = (r: Row): string =>
+  `blk${r.type === 'busy' ? ' masked' : r.status !== 'confirmed' ? ' open' : r.free ? ' light' : ''}`;
+
 export function EventRow({
   row,
   date,
@@ -281,76 +287,78 @@ export function EventRow({
           </>
         )}
       </span>
-      <Marker owner={row.owner} {...(mode ? { mode } : {})} />
-      <span class="ev-body">
-        <span class="sr">
-          {masked
-            ? `${nameOf(row.owner === 'both' ? p : row.owner)}: `
-            : `${ownerLabel(row.owner, labelNames)}: `}
-          {row.status === 'proposed' && !masked ? 'tentative, ' : ''}
-          {row.status === 'declined' ? `${nameOf(p)} can’t make it, ` : ''}
-        </span>
-        <span class="ev-title">{row.title}</span>
-        {!masked && (
-          <span class="ev-meta">
-            {row.status === 'proposed' && (
-              <span class="tag">
-                {row.proposedBy === me ? `Waiting on ${nameOf(p)}` : 'Needs your answer'}
-              </span>
-            )}
-            {row.status === 'declined' && (
-              <span class="tag no" aria-hidden="true">
-                {nameOf(p)} can’t make it
-              </span>
-            )}
-            {row.span && (row.allDay || row.span.of > 2) && (
-              <span>
-                Day {row.span.day} of {row.span.of}
-              </span>
-            )}
-            {row.away && row.allDay && <span>Away</span>}
-            {clash && <span class="tag warn">Overlaps</span>}
-            {dim && <span>While away</span>}
-            {row.origin === 'import' && (
-              <span>
-                <Icon name="cal" size={13} />
-                {row.source ?? 'Imported'}
-                {row.free ? ' · free' : ''}
-              </span>
-            )}
-            {row.location && (
-              <span>
-                <Icon name="pin" size={13} />
-                {row.location}
-              </span>
-            )}
-            {row.zoneNote && (
-              <span>
-                <Icon name="clock" size={13} />
-                {row.zoneNote}
-              </span>
-            )}
-            {row.repeat && (
-              <span>
-                <Icon name="repeat" size={13} />
-                {row.moved ? `${row.repeat}, moved this time` : row.repeat}
-              </span>
-            )}
-            {row.comments > 0 && (
-              <span>
-                <Icon name="chat" size={13} />
-                {row.comments}
-                <span class="sr"> notes</span>
-              </span>
-            )}
-            {row.privacy === 'busy' && (
-              <span>
-                <Icon name="lock" size={13} />
-                {nameOf(p)} sees “Busy”
-              </span>
-            )}
+      <span class={`ev-block ${blockInk(row)}`} data-own={row.owner}>
+        <Marker owner={row.owner} {...(mode ? { mode } : {})} />
+        <span class="ev-body">
+          <span class="sr">
+            {masked
+              ? `${nameOf(row.owner === 'both' ? p : row.owner)}: `
+              : `${ownerLabel(row.owner, labelNames)}: `}
+            {row.status === 'proposed' && !masked ? 'tentative, ' : ''}
+            {row.status === 'declined' ? `${nameOf(p)} can’t make it, ` : ''}
           </span>
-        )}
+          <span class="ev-title">{row.title}</span>
+          {!masked && (
+            <span class="ev-meta">
+              {row.status === 'proposed' && (
+                <span class="tag">
+                  {row.proposedBy === me ? `Waiting on ${nameOf(p)}` : 'Needs your answer'}
+                </span>
+              )}
+              {row.status === 'declined' && (
+                <span class="tag no" aria-hidden="true">
+                  {nameOf(p)} can’t make it
+                </span>
+              )}
+              {row.span && (row.allDay || row.span.of > 2) && (
+                <span>
+                  Day {row.span.day} of {row.span.of}
+                </span>
+              )}
+              {row.away && row.allDay && <span>Away</span>}
+              {clash && <span class="tag warn">Overlaps</span>}
+              {dim && <span>While away</span>}
+              {row.origin === 'import' && (
+                <span>
+                  <Icon name="cal" size={13} />
+                  {row.source ?? 'Imported'}
+                  {row.free ? ' · free' : ''}
+                </span>
+              )}
+              {row.location && (
+                <span>
+                  <Icon name="pin" size={13} />
+                  {row.location}
+                </span>
+              )}
+              {row.zoneNote && (
+                <span>
+                  <Icon name="clock" size={13} />
+                  {row.zoneNote}
+                </span>
+              )}
+              {row.repeat && (
+                <span>
+                  <Icon name="repeat" size={13} />
+                  {row.moved ? `${row.repeat}, moved this time` : row.repeat}
+                </span>
+              )}
+              {row.comments > 0 && (
+                <span>
+                  <Icon name="chat" size={13} />
+                  {row.comments}
+                  <span class="sr"> notes</span>
+                </span>
+              )}
+              {row.privacy === 'busy' && (
+                <span>
+                  <Icon name="lock" size={13} />
+                  {nameOf(p)} sees “Busy”
+                </span>
+              )}
+            </span>
+          )}
+        </span>
       </span>
     </button>
   );
@@ -372,9 +380,7 @@ function AskCard({ id }: { id: string }) {
         {d.title}
       </h2>
       <p class="ask-when">
-        {isMoveAsk(d)
-          ? changeText(d)
-          : whenText(d.start.slice(0, 10), d.all_day, d.start.slice(11), d.end.slice(11))}
+        {isMoveAsk(d) ? changeText(d) : planWhen(d)}
         {d.location ? ` · ${d.location}` : ''}
       </p>
       <ClashNote
@@ -385,7 +391,11 @@ function AskCard({ id }: { id: string }) {
         owner={d.owner}
         except={id}
       />
-      {note && note.rec.kind === 'comment' && <p class="ask-note">{note.rec.data.text}</p>}
+      {note && note.rec.kind === 'comment' && (
+        <p class="ask-note" data-own={from}>
+          {note.rec.data.text}
+        </p>
+      )}
       <div class="ask-actions">
         <button type="button" class="btn primary" onClick={() => accept(id)}>
           <Icon name="check" size={16} />
@@ -397,39 +407,17 @@ function AskCard({ id }: { id: string }) {
         <button type="button" class="btn ghost" onClick={() => decline(id)}>
           Can’t make it
         </button>
+        <SuggestTime id={id} />
       </div>
-      <SuggestTime id={id} />
     </section>
   );
 }
 
-/**
- * Wide screens only (hidden on phones, where the tab bar and the header's
- * "Waiting on you" button cover the same ground): what's waiting, and list
- * tasks coming up this week.
- */
+/** Wide screens only: list tasks coming up this week, beside the plans. */
 function SideCards() {
-  const w = waiting.value;
   const tasks = tasksFor(7);
   return (
     <div class="side-cards">
-      <section class="card side" aria-labelledby="sc-wait">
-        <h2 class="h3" id="sc-wait">
-          Waiting on you
-        </h2>
-        {w.length ? (
-          <>
-            <p class="small muted">
-              {w.length === 1 ? '1 thing needs' : `${w.length} things need`} your answer or a hand.
-            </p>
-            <a class="btn sm primary" href="#inbox">
-              Go through {w.length === 1 ? 'it' : 'them'}
-            </a>
-          </>
-        ) : (
-          <p class="small muted">Nothing right now.</p>
-        )}
-      </section>
       <section class="card side" aria-labelledby="sc-tasks">
         <h2 class="h3" id="sc-tasks">
           On your lists this week
@@ -471,9 +459,9 @@ function SideCards() {
 
 /**
  * What the partner changed since this device last looked, so opening the
- * app after "Something changed" shows what it was.
+ * app after "Something changed" shows what it was. Compact (phones, and over
+ * the week and month grids): one line until opened.
  */
-/** The partner's changes. Over the week and month grids it is one line until opened. */
 function WhatsNew({ compact = false }: { compact?: boolean }) {
   const hits = news.value;
   const [all, setAll] = useState(false);
@@ -573,9 +561,9 @@ export function PlanView() {
                 </span>
               </div>
             </div>
-            <a class="enc" href="#settings/privacy">
+            <a class="enc" href="#settings/privacy" aria-label="Encrypted">
               <Icon name="lock" size={14} />
-              Encrypted
+              <span class="enc-t">Encrypted</span>
             </a>
           </header>
           <div class="vswitch-row">
@@ -627,7 +615,8 @@ export function PlanView() {
   return (
     <>
       {header}
-      <WhatsNew />
+      {/* Phones: one line until opened, so today's plans stay on the first screen. */}
+      <WhatsNew compact={compact.value} />
       <div class="plan-grid">
         <div class="plan-side">
           {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a horizontally scrolling region must be keyboard-focusable (WCAG 2.1.1, axe scrollable-region-focusable) */}
@@ -636,9 +625,9 @@ export function PlanView() {
               {(allMilestones.value ? cds : cds.slice(0, MILESTONES_SHOWN)).map((c) => (
                 <li key={c.id}>
                   <button type="button" class="cd-item" onClick={() => openEvent(c.id)}>
-                    <span class="cd-n">{c.days}</span>
+                    {c.days > 0 && <span class="cd-n">{c.days}</span>}
                     <span class="cd-l">
-                      {c.days === 1 ? 'day' : 'days'} to
+                      {c.days === 0 ? 'Today' : `${c.days === 1 ? 'day' : 'days'} to`}
                       <br />
                       <b>{c.title}</b>
                     </span>
@@ -767,7 +756,9 @@ export function PlanView() {
                           {routines.length > 3 ? '…' : ''}
                         </button>
                       )}
-                      {!day.rows.length && !day.bothFree && <p class="nothing">Nothing planned</p>}
+                      {!day.rows.length && (!day.bothFree || !!day.left) && (
+                        <p class="nothing">{emptyText(day)}</p>
+                      )}
                       {day.bothFree && (
                         <button type="button" class="free" onClick={() => openFreeTime(day.date)}>
                           <Marker owner="both" mode="dash" />

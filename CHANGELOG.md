@@ -12,6 +12,16 @@ Everything in the build plan (phases 0–7):
 - **Your data:** readable and encrypted export, safe import with preview, account deletion, inactive-account policy.
 - **Key rotation:** "Secure your space" after losing a device (ADR 0013).
 - **Accessibility:** WCAG 2.2 AA target, shapes as well as colours, colour-blindness checks in CI, axe on every view in light and dark.
+- **Design:** each person has an ink, and what you share is printed in both, so plans you have together stand out in every view. A new front page, and phones that start with today (ADR 0017).
 - **Operations:** self-hosting guide, incident runbook, legal pages, release build hashes.
+
+Fixed since the first candidate, among others:
+
+- Merging edits from two phones could put an old version back, and one oversized record could stop everything behind it from syncing.
+- Signing out, setting up and joining now survive a lost connection halfway through.
+- Repeats on the 29th to 31st keep to the last day of shorter months, and exported calendars end their repeats on the right day in every time zone.
+- Notifications held for quiet hours are no longer dropped, and nobody's account is deleted as inactive unless the warning email was accepted.
+- A notification for your partner that couldn't be sent waits, sealed, and goes out after a later sync. "New from …" goes by what reached this device instead of comparing clocks, and names plans your partner removed.
+- Quick add reads many more ways of writing a date, and leaves ordinary words in the title.
 
 Security reviews: [docs/reviews](docs/reviews).

@@ -7,7 +7,7 @@
 import { addDays, addWallMinutes, wallMinutes } from '@ours/core/time';
 import { useState } from 'preact/hooks';
 import { type EventData, setException } from './model';
-import { fmtLong, planWhen } from './select';
+import { clockThere, fmtLong, planWhen } from './select';
 import { skipBetween, splitSeries } from './series';
 import { Icon, toast } from './ui';
 
@@ -48,6 +48,7 @@ export function ThisDay({
   const [start, setStart] = useState(e.all_day ? '' : cur.start.slice(11, 16));
   const [end, setEnd] = useState(e.all_day ? '' : cur.end.slice(11, 16));
   const [error, setError] = useState<string | null>(null);
+  const there = clockThere({ ...cur, all_day: e.all_day, tz: e.tz });
 
   const move = (ev: Event) => {
     ev.preventDefault();
@@ -66,7 +67,7 @@ export function ThisDay({
     }
     const undo = setException(id, occ, to);
     onDone();
-    toast(`Moved to ${planWhen({ ...to, all_day: e.all_day })}.`, undo);
+    toast(`Moved to ${planWhen({ ...to, all_day: e.all_day, tz: e.tz })}.`, undo);
   };
 
   return (
@@ -84,6 +85,7 @@ export function ThisDay({
           class="stack gap"
           onSubmit={(ev) => {
             ev.preventDefault();
+            if (!skipTo) return setError('Choose the last day to skip.');
             const r = skipBetween(id, occ.slice(0, 10), skipTo);
             onDone();
             toast(
@@ -106,6 +108,11 @@ export function ThisDay({
               onInput={(ev) => setSkipTo(ev.currentTarget.value)}
             />
           </div>
+          {error && (
+            <p class="formerr" role="alert">
+              {error}
+            </p>
+          )}
           <div class="btnrow">
             <button type="submit" class="btn sm primary">
               Skip these days
@@ -154,6 +161,7 @@ export function ThisDay({
               </>
             )}
           </div>
+          {there && <p class="small muted">Times here are the plan’s own: {there}.</p>}
           {error && (
             <p class="formerr" role="alert">
               {error}

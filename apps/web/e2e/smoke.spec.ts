@@ -41,11 +41,17 @@ test('landing sells the app first, then explains privacy', async ({ page }) => {
     'Everything a couple plans, together',
     'Find the time, without the back and forth',
     'Lists you both keep, and some you don’t',
-    'A ten-minute weekly check-in',
+    'Type it the way you’d say it',
     'Your plans are yours. Not even we can read them.',
   ]) {
     await expect(page.getByRole('heading', { name: h })).toBeVisible();
   }
+  // The one real risk is said outright; the finer points are a tap away.
+  await expect(page.getByText(/lose every device, your recovery phrase/)).toBeVisible();
+  const seen = page.getByRole('heading', { name: 'What the server can see' });
+  await expect(seen).toBeHidden();
+  await page.getByText(/^What the server can see, and/).click();
+  await expect(seen).toBeVisible();
   // Every call to action leads into the app.
   const ctas = page.getByRole('link', { name: 'Try the demo' });
   expect(await ctas.count()).toBeGreaterThanOrEqual(2);

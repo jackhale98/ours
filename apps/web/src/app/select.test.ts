@@ -1,8 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { toInstant } from '@ours/core/time';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { createEvent, type EventData, loadEntries, setBackend } from './model';
-import { agendaFrom, clashText, conflictsFor, now, routineWhileAway, zone } from './select';
+import { createEvent, type EventData, findEntry, loadEntries, setBackend } from './model';
+import {
+  agendaFrom,
+  changeText,
+  clashText,
+  conflictsFor,
+  countdowns,
+  emptyText,
+  fmtLong,
+  hereTimes,
+  now,
+  onPlanClock,
+  planWhen,
+  repeatText,
+  routineWhileAway,
+  shownDays,
+  stillAhead,
+  zone,
+} from './select';
 
 const plan = (p: Partial<EventData>): EventData => ({
   title: 'Plan',
@@ -86,5 +103,113 @@ describe('conflicts (review 0009, P-3)', () => {
     expect(gym && routineWhileAway(gym, day)).toBe(true);
     const book = day.rows.find((r) => r.title === 'Book club');
     expect(book && routineWhileAway(book, day)).toBe(false);
+  });
+});
+
+/** A zone whose clock isn't this device's, whatever zone the tests run in. */
+const away = zone === 'Asia/Tokyo' ? 'Europe/London' : 'Asia/Tokyo';
+
+describe('times from another zone', () => {
+  const call = plan({ start: '2026-11-06T18:00', end: '2026-11-06T19:00', tz: away });
+
+  it('are shown on this device’s clock, with the plan’s own beside it', () => {
+    const here = hereTimes(call);
+    expect(toInstant(here.start, zone)).toBe(toInstant(call.start, away));
+    expect(toInstant(here.end, zone)).toBe(toInstant(call.end, away));
+    expect(planWhen(call)).toContain(`in ${away.split('/')[1]}`);
+    // The same words as a plan made here at that time, then the other clock.
+    expect(planWhen(call).startsWith(planWhen({ ...call, ...here, tz: zone }))).toBe(true);
+    expect(planWhen(plan({}))).not.toContain(' in ');
+  });
+
+  it('go back to the plan’s clock when a new time is picked here', () => {
+    const here = hereTimes(call);
+    expect(onPlanClock(here.start, call)).toBe(call.start);
+    expect(onPlanClock('2026-11-06T09:00', plan({}))).toBe('2026-11-06T09:00');
+  });
+
+  it('are converted on both sides of a change', () => {
+    const was = { by: 'b' as const, start: '2026-11-06T17:00', end: '2026-11-06T18:00' };
+    const text = changeText({ ...call, was }) ?? '';
+    const [from, to] = text.split(' → ');
+    expect(to).toBe(planWhen(call));
+    expect(from).toBe(planWhen({ ...call, ...was, ...hereTimes({ ...call, ...was }), tz: zone }));
+  });
+});
+
+describe('dates in words', () => {
+  it('give the year when it isn’t clear', () => {
+    expect(fmtLong('2026-12-25')).toBe('Fri, Dec 25');
+    expect(fmtLong('2027-01-04')).toBe('Mon, Jan 4');
+    expect(fmtLong('2028-06-10')).toBe('Sat, Jun 10, 2028');
+  });
+
+  it('keep an evening that ends after midnight on one day', () => {
+    const late = planWhen(plan({ start: '2026-11-20T21:00', end: '2026-11-21T01:00' }));
+    expect(late).toContain('Nov 20');
+    expect(late).not.toContain('Nov 21');
+  });
+
+  it('name month-end and nth-weekday repeats', () => {
+    expect(repeatText('FREQ=MONTHLY;BYMONTHDAY=-1')).toBe('Every month on the last day');
+    expect(repeatText('FREQ=MONTHLY;BYMONTHDAY=28,29,30;BYSETPOS=-1')).toBe(
+      'Every month on the 30th',
+    );
+    expect(repeatText('FREQ=MONTHLY;BYDAY=1MO')).toBe('Every month on the first Monday');
+    expect(repeatText('FREQ=MONTHLY;BYDAY=-1FR')).toBe('Every month on the last Friday');
+  });
+});
+
+describe('countdowns', () => {
+  const day = (p: Partial<EventData>) =>
+    plan({ all_day: true, tz: null, countdown: true, owner: 'both', ...p });
+
+  it('a yearly one counts to its next time, not its first', () => {
+    createEvent(
+      day({
+        title: 'Anniversary',
+        start: '2020-11-10',
+        end: '2020-11-11',
+        rrule: 'FREQ=YEARLY',
+      }),
+    );
+    expect(countdowns.value.map((c) => [c.title, c.days])).toEqual([['Anniversary', 7]]);
+  });
+
+  it('leaves out ones declined and ones over', () => {
+    createEvent(
+      day({
+        title: 'No',
+        start: '2026-12-01',
+        end: '2026-12-02',
+        status: 'declined',
+        proposed_by: 'a',
+      }),
+    );
+    createEvent(day({ title: 'Past', start: '2026-10-01', end: '2026-10-02' }));
+    expect(countdowns.value).toEqual([]);
+  });
+});
+
+describe('still ahead', () => {
+  const ahead = (p: Partial<EventData>) => {
+    const e = findEntry(createEvent(plan(p)));
+    return !!e && stillAhead(e, '2026-11-03');
+  };
+  it('a repeating plan that began long ago is, until it ends', () => {
+    const start = { start: '2026-01-05T19:00', end: '2026-01-05T20:00' };
+    expect(ahead({ ...start, rrule: 'FREQ=WEEKLY' })).toBe(true);
+    expect(ahead({ ...start, rrule: 'FREQ=WEEKLY;UNTIL=20260301T235959Z' })).toBe(false);
+    expect(ahead(start)).toBe(false);
+  });
+});
+
+describe('filters', () => {
+  it('an empty day says what they hide', () => {
+    createEvent(plan({ title: 'Book club' }));
+    const [day] = shownDays(agendaFrom('2026-11-06', 1), new Set(['mine']));
+    const [quiet] = shownDays(agendaFrom('2026-11-07', 1), new Set(['mine']));
+    expect(day && emptyText(day)).toBe('1 plan hidden by your filter');
+    expect(quiet && emptyText(quiet)).toBe('Nothing planned');
   });
 });

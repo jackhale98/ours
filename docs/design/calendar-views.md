@@ -41,7 +41,7 @@ A grid of weeks (5 or 6 rows). Each day shows its date and up to three markers; 
 - **countdown day**: a small flag;
 - **both free in the evening**: a hollow ring, labelled in words for screen readers.
 
-On wide screens the cells also show up to two titles. On phones they don't: titles in a 46 px cell would be unreadable, and markers are enough to scan for busy and free days. The chosen day's plans appear below the grid (beside it on very wide screens), with "Add a plan on this day".
+On wide screens the cells show titles instead, each in its owner’s ink: tinted for one person, solid for both of you, dashed until it’s agreed ([ADR 0017](../adr/0017-two-inks.md)). On phones they keep the markers: titles in a 46 px cell would be unreadable, and those are enough to scan for busy and free days. The chosen day's plans appear below the grid (beside it on very wide screens), with "Add a plan on this day".
 
 ## Human factors and accessibility
 

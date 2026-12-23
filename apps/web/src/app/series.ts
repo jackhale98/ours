@@ -6,7 +6,14 @@
  * copy.
  */
 import { MAX_EXCEPTIONS } from '@ours/core/schema';
-import { addDays, addWallMinutes, expand, toInstant, wallMinutes } from '@ours/core/time';
+import {
+  addDays,
+  addWallMinutes,
+  effectiveRule,
+  expand,
+  toInstant,
+  wallMinutes,
+} from '@ours/core/time';
 import {
   bulk,
   byKind,
@@ -91,6 +98,17 @@ export function skipRoutines(
   };
 }
 
+/** How many days of a series come before a date, both by the series' own calendar. */
+function countBefore(e: EventData, day: string): number {
+  const own = e.tz ?? 'UTC';
+  return expand(
+    { ...e, except: [] },
+    toInstant(`${e.start.slice(0, 10)}T00:00`, own),
+    toInstant(`${day}T00:00`, own),
+    own,
+  ).filter((o) => o.localStart.slice(0, 10) < day).length;
+}
+
 const parts = (rule: string) =>
   new Map(rule.split(';').map((p) => p.split('=') as [string, string]));
 const join = (m: Map<string, string>) => [...m].map(([k, v]) => `${k}=${v}`).join(';');
@@ -109,13 +127,14 @@ export function splitSeries(id: string, occ: string): string | null {
   const rule = parts(e.rrule as string);
   // A COUNT goes on with what's left; the old part ends by date instead.
   const count = rule.has('COUNT') ? Number(rule.get('COUNT')) : null;
-  const done = count
-    ? daysOf({ ...e, except: [] }, e.start.slice(0, 10), addDays(day, -1)).length
-    : 0;
+  const done = count ? countBefore(e, day) : 0;
   const old = new Map(rule);
   old.delete('COUNT');
   old.set('UNTIL', `${addDays(day, -1).replace(/-/g, '')}T235959Z`);
-  const next = new Map(rule);
+  // "Every month" from the 31st, split on 28 February: the copy starts on the
+  // 28th, so its rule must say it is the last day it means.
+  const cut = day.slice(8) !== e.start.slice(8, 10);
+  const next = cut ? parts(effectiveRule(e.rrule as string, e.start)) : new Map(rule);
   if (count) next.set('COUNT', String(Math.max(1, count - done)));
   const length = wallMinutes(e.start, e.end);
   const start = e.all_day ? day : `${day}T${e.start.slice(11)}`;

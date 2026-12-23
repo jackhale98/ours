@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { beforeEach, describe, expect, it } from 'vitest';
+import { parsePrice } from './itemsheet';
 import {
   activeLists,
   allLists,
@@ -13,6 +14,7 @@ import {
   dueOf,
   featuresOf,
   type ItemEntry,
+  ideasToRecall,
   itemsOf,
   keepSection,
   type ListEntry,
@@ -24,6 +26,7 @@ import {
   moveSection,
   movesScope,
   pastChecklists,
+  planForIdea,
   react,
   readItemText,
   renameSection,
@@ -420,3 +423,91 @@ const TRIP = {
   countdown: false,
   stub_id: null,
 } as const;
+
+describe('prices', () => {
+  it('reads back what the list shows, with marks between thousands', () => {
+    for (const [text, cents] of [
+      ['12.99', 1299],
+      ['12,99', 1299],
+      ['12', 1200],
+      ['£1,299.00', 129900],
+      ['1.299,00', 129900],
+      ['1 299,50', 129950],
+      ['1,299', 129900],
+      ['1,234,567.89', 123456789],
+      ['12.5', 1250],
+    ] as const)
+      expect(parsePrice(text), text).toBe(cents);
+    expect(parsePrice('')).toBeNull();
+    for (const bad of ['12.9999', '1,29,3', '1.2.3']) expect(parsePrice(bad), bad).toBeNaN();
+  });
+});
+
+describe('undoing a ticked repeat', () => {
+  it('also takes back when it was last done', () => {
+    const get = item({ repeat: 'FREQ=WEEKLY' });
+    const { undo, next } = completeItem(get());
+    expect(next).toBe('2026-11-09');
+    undo();
+    const back = get();
+    expect(back.rec.data.last_done ?? null).toBeNull();
+    expect(back.rec.data.due).toBe('2026-11-02');
+  });
+});
+
+describe('forgetting a starting point', () => {
+  it('can be undone, items and all', () => {
+    const list = createList('Camping', STARTING_POINTS[0] as StartingPoint, false);
+    put('item', {
+      list_id: list,
+      text: 'Tent',
+      done: false,
+      assignee: null,
+      due: null,
+      sort_key: 'V',
+    });
+    saveStartingPoint(findEntry(list) as ListEntry, 'Camping', true);
+    const [sp] = savedStartingPoints();
+    const undo = deleteStartingPoint(sp?.id ?? '');
+    expect(savedStartingPoints()).toEqual([]);
+    undo();
+    expect(savedStartingPoints()[0]?.blurb).toContain('1 item');
+  });
+});
+
+describe('how was it?', () => {
+  const planned = (extra: Record<string, unknown>) => {
+    const id = item({})().id;
+    createEvent({
+      title: 'Trip',
+      start: '2026-11-01',
+      end: '2026-11-07',
+      all_day: true,
+      tz: null,
+      rrule: null,
+      away: false,
+      owner: 'both',
+      status: 'confirmed',
+      proposed_by: null,
+      privacy: 'full',
+      location: null,
+      notes: null,
+      countdown: false,
+      stub_id: null,
+      from_item: id,
+      ...extra,
+    });
+    return id;
+  };
+  it('waits for a trip’s last day', () => {
+    const id = planned({});
+    expect(planForIdea(id)?.past).toBe(false);
+    expect(ideasToRecall.value).toEqual([]);
+    now.value = Date.parse('2026-11-08T12:00:00Z');
+    expect(ideasToRecall.value.map((r) => r.item.id)).toEqual([id]);
+  });
+  it('isn’t asked about a plan nobody agreed to', () => {
+    planned({ end: '2026-11-02', status: 'proposed', proposed_by: 'a' });
+    expect(ideasToRecall.value).toEqual([]);
+  });
+});
