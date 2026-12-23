@@ -8,9 +8,10 @@
  * through IANA, the Windows zone map, or the calendar default zone).
  */
 import { isTimeZone } from '../schema/records';
-import { isValidRRule } from '../time/recurrence';
+import { isValidRRule, pinMonthDay } from '../time/recurrence';
 import { addDays, addWallMinutes, toInstant, toWall } from '../time/zones';
 import { windowsToIana } from './windows-zones';
+import { DEFAULT_PRODID } from './write';
 
 export interface IcsEvent {
   uid: string;
@@ -72,6 +73,7 @@ const USED_EVENT_PROPS = new Set([
   'DURATION',
   'DUE',
   'RRULE',
+  'RDATE',
   'EXDATE',
   'RECURRENCE-ID',
   'STATUS',
@@ -95,6 +97,8 @@ interface Ctx {
   defaultTz: string;
   warn: (message: string) => void;
   badZones: Set<string>;
+  /** Written by this app. */
+  ours: boolean;
 }
 
 // ---------------------------------------------------------------- lines ----
@@ -261,7 +265,27 @@ function parseDuration(value: string): number | null {
 
 // ---------------------------------------------------------------- rrule ----
 
-function sanitizeRRule(value: string, warn: (m: string) => void): string | null {
+/**
+ * UNTIL as the app keeps it: a time on the event's own clock. In a file it is
+ * an instant in UTC when the event has a zone, so Monday 19:00 in Tokyo "until
+ * 14:59Z" includes that evening. Files this app wrote before it did that have
+ * 23:59:59 on the event's clock, marked as UTC all the same.
+ */
+function localUntil(val: string, tz: string | null, ours: boolean): string {
+  // A bare date means "through the end of that day".
+  if (val.length === 8) return `${val}T235959Z`;
+  if (!val.endsWith('Z') || !tz || tz === 'UTC' || (ours && val.endsWith('T235959Z'))) return val;
+  const [, y, mo, d, h, mi, s] = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(val) ?? [];
+  const at = Date.parse(`${y}-${mo}-${d}T${h}:${mi}:00Z`);
+  if (Number.isNaN(at)) return val;
+  return `${toWall(at, tz).replace(/[-:]/g, '')}${s}Z`;
+}
+
+function sanitizeRRule(
+  value: string,
+  at: { start: string; tz: string | null; ours: boolean },
+  warn: (m: string) => void,
+): string | null {
   const kept: string[] = [];
   const seen = new Set<string>();
   for (const part of value.trim().split(';')) {
@@ -282,13 +306,15 @@ function sanitizeRRule(value: string, warn: (m: string) => void): string | null 
     if (key === 'COUNT' && !/^[1-9]\d{0,5}$/.test(val)) return null;
     if (key === 'UNTIL') {
       if (!/^\d{8}(T\d{6}Z?)?$/.test(val)) return null;
-      // A bare date means "through the end of that day".
-      if (val.length === 8) val = `${val}T235959Z`;
+      val = localUntil(val, at.tz, at.ours);
     }
     kept.push(`${key}=${val}`);
   }
   const rule = kept.join(';');
-  return isValidRRule(rule) ? rule : null;
+  if (!isValidRRule(rule)) return null;
+  // Other calendars skip months without the day, so name it (the app's own
+  // plain "every month" would use their last day).
+  return pinMonthDay(rule, at.start);
 }
 
 // --------------------------------------------------------------- events ----
@@ -344,9 +370,13 @@ function buildEvent(props: Prop[], ctx: Ctx): Built | null {
   let rrule: string | null = null;
   const rruleProp = first('RRULE');
   if (rruleProp) {
-    rrule = sanitizeRRule(rruleProp.value, warn);
+    // A start with no zone at all has an UNTIL with none either, whatever its ending.
+    const zoned = /Z\s*$/i.test(dtstart.value) || dtstart.params.has('TZID');
+    rrule = sanitizeRRule(rruleProp.value, { start, tz: zoned ? tz : null, ours: ctx.ours }, warn);
     if (!rrule) warn('unsupported RRULE; only the first occurrence is kept');
   }
+
+  if (first('RDATE')) warn('extra dates (RDATE) are not shown');
 
   const exdates = new Set<string>();
   for (const p of props) {
@@ -368,6 +398,8 @@ function buildEvent(props: Prop[], ctx: Ctx): Built | null {
       return null;
     }
     recurrenceId = coerce(rid, allDay, tz, refTime);
+    if (ridProp.params.get('RANGE')?.toUpperCase() === 'THISANDFUTURE')
+      warn('a change to this and later days is only shown on its first day');
   }
 
   return {
@@ -390,6 +422,9 @@ function buildEvent(props: Prop[], ctx: Ctx): Built | null {
 }
 
 // ----------------------------------------------------------------- main ----
+
+const isOurs = (calProps: Map<string, Prop>) =>
+  (calProps.get('PRODID')?.value.trim() ?? '') === DEFAULT_PRODID;
 
 function parseInner(text: string, opts: ParseOptions, warnings: string[]): IcsCalendar {
   let suppressed = false;
@@ -479,7 +514,7 @@ function parseInner(text: string, opts: ParseOptions, warnings: string[]): IcsCa
   const fromFeed = fromOpts ? null : resolveZoneName(wrTz);
   defaultTz = fromOpts ?? fromFeed ?? 'UTC';
 
-  const ctx: Ctx = { defaultTz, warn, badZones: new Set() };
+  const ctx: Ctx = { defaultTz, warn, badZones: new Set(), ours: isOurs(calProps) };
   const built: Built[] = [];
   for (const props of rawEvents) {
     try {

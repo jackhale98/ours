@@ -10,6 +10,9 @@
  * skipped. `writeIcs` never throws on bad event data.
  */
 
+import { effectiveRule } from '../time/recurrence';
+import { toInstant } from '../time/zones';
+
 export interface IcsExportEvent {
   /** Stable id (record id); written as `${uid}@ours`. */
   uid: string;
@@ -21,7 +24,7 @@ export interface IcsExportEvent {
   allDay: boolean;
   /** IANA zone for timed events (null only for all-day). */
   tz: string | null;
-  /** RRULE value without the 'RRULE:' prefix, passed through verbatim. */
+  /** RRULE value as the app stores it, without the 'RRULE:' prefix (see `icsRRule`). */
   rrule: string | null;
   /**
    * Days of the series changed on their own (same forms as start/end):
@@ -36,7 +39,7 @@ export interface IcsExportEvent {
   updatedAt: number;
 }
 
-const DEFAULT_PRODID = '-//Ours//Ours//EN';
+export const DEFAULT_PRODID = '-//Ours//Ours//EN';
 const MAX_LINE_OCTETS = 75;
 const TZID_RE = /^[A-Za-z0-9_+\-/]+$/;
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -124,6 +127,26 @@ function utcStamp(ms: number): string {
 
 // --------------------------------------------------------------- events ----
 
+/**
+ * A stored rule as other calendars read it (RFC 5545 §3.3.10). The app keeps
+ * UNTIL as a time on the event's own clock; elsewhere it is an instant in UTC,
+ * or a plain date for all-day events. "Every month" from the 31st is written
+ * out in full, since a bare rule would skip the shorter months.
+ */
+export function icsRRule(
+  rrule: string,
+  e: Pick<IcsExportEvent, 'start' | 'allDay' | 'tz'>,
+): string {
+  return effectiveRule(rrule, e.start).replace(
+    /(^|;)UNTIL=(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})Z?)?(?=;|$)/,
+    (_all, sep: string, y: string, mo: string, d: string, h = '23', mi = '59', s = '59') => {
+      if (e.allDay || !e.tz) return `${sep}UNTIL=${y}${mo}${d}`;
+      const at = toInstant(`${y}-${mo}-${d}T${h}:${mi}`, e.tz) + Number(s) * 1000;
+      return `${sep}UNTIL=${utcStamp(at)}`;
+    },
+  );
+}
+
 function eventLines(e: IcsExportEvent): string[] | null {
   const uid = stripControls(String(e.uid ?? '')).trim();
   if (!uid) return null;
@@ -160,7 +183,7 @@ function eventLines(e: IcsExportEvent): string[] | null {
   else if (e.status === 'tentative') details.push('STATUS:TENTATIVE');
   const overrides: string[] = [];
   if (rrule) {
-    lines.push(`RRULE:${rrule}`);
+    lines.push(`RRULE:${icsRRule(rrule, e)}`);
     for (const x of (Array.isArray(e.except) ? e.except : []).slice(0, 500)) {
       if (!x.to) {
         const exdate = prop('EXDATE', x.at);

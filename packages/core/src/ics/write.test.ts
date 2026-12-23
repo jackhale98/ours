@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
 import { icsOccurrences, parseIcs } from './index';
-import { type IcsExportEvent, writeIcs } from './write';
+import { type IcsExportEvent, icsRRule, writeIcs } from './write';
 
 const base: IcsExportEvent = {
   uid: 'rec1',
@@ -242,5 +242,113 @@ describe('changed days of a series', () => {
     );
     expect(out).toContain('EXDATE;VALUE=DATE:20250308');
     expect(out.match(/EXDATE/g)).toHaveLength(1);
+  });
+});
+
+describe('where a series ends, across the file boundary', () => {
+  const days = (text: string, tz: string) =>
+    icsOccurrences(parseIcs(text), Date.UTC(2026, 9, 1), Date.UTC(2027, 1, 2), tz).map(
+      (o) => o.localStart,
+    );
+  const file = (body: string, prodid = '-//Example//EN') =>
+    [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      `PRODID:${prodid}`,
+      'BEGIN:VEVENT',
+      'UID:1',
+      'SUMMARY:Class',
+      'DURATION:PT1H',
+      body,
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+  it.each([
+    // The last start itself, as Outlook writes it.
+    ['Europe/Berlin', '20261109T090000', 'WEEKLY', '20261130T080000Z', 4, '2026-11-30T09:00'],
+    // The end of the last day where the event is, as Google writes it.
+    ['Asia/Tokyo', '20261109T190000', 'WEEKLY', '20261130T145959Z', 4, '2026-11-30T19:00'],
+    ['Australia/Sydney', '20261109T180000', 'WEEKLY', '20261130T125959Z', 4, '2026-11-30T18:00'],
+    ['America/Los_Angeles', '20261127T060000', 'DAILY', '20261201T075959Z', 4, '2026-11-30T06:00'],
+    ['UTC', '20261109T190000', 'WEEKLY', '20261130T190000Z', 4, '2026-11-30T19:00'],
+  ])('reads UNTIL in UTC for an event in %s', (tz, start, freq, until, count, last) => {
+    const got = days(file(`DTSTART;TZID=${tz}:${start}\r\nRRULE:FREQ=${freq};UNTIL=${until}`), tz);
+    expect(got).toHaveLength(count);
+    expect(got.at(-1)).toBe(last);
+  });
+
+  it.each([
+    'America/Los_Angeles',
+    'America/New_York',
+    'Europe/London',
+    'Asia/Tokyo',
+    'Pacific/Kiritimati',
+  ])('writes the end so an event in %s keeps its last day, and reads it back', (tz) => {
+    for (const time of ['00:30', '06:00', '19:00', '23:30']) {
+      const ev: IcsExportEvent = {
+        ...base,
+        tz,
+        start: `2026-11-02T${time}`,
+        end: `2026-11-02T${time}`,
+        rrule: 'FREQ=WEEKLY;UNTIL=20261123T235959Z',
+      };
+      const out = writeIcs([ev], { name: 'Ours' });
+      const want = ['02', '09', '16', '23'].map((d) => `2026-11-${d}T${time}`);
+      expect(days(out, tz)).toEqual(want);
+      // The same file from another app: read by the standard alone.
+      expect(days(out.replace('-//Ours//Ours//EN', '-//Example//EN'), tz)).toEqual(want);
+    }
+  });
+
+  it('still reads files this app wrote before, with the end on the event’s clock', () => {
+    const body =
+      'DTSTART;TZID=America/Los_Angeles:20261102T190000\r\nRRULE:FREQ=WEEKLY;UNTIL=20261123T235959Z';
+    expect(days(file(body, '-//Ours//Ours//EN'), 'America/Los_Angeles').at(-1)).toBe(
+      '2026-11-23T19:00',
+    );
+  });
+
+  it('writes UNTIL in UTC, or as a date for all-day events', () => {
+    const rule = 'FREQ=WEEKLY;UNTIL=20261124T235959Z;BYDAY=TU';
+    const at = { start: '2026-11-03T19:00', allDay: false, tz: 'America/Los_Angeles' };
+    expect(icsRRule(rule, at)).toBe('FREQ=WEEKLY;UNTIL=20261125T075959Z;BYDAY=TU');
+    expect(icsRRule(rule, { start: '2026-11-03', allDay: true, tz: null })).toBe(
+      'FREQ=WEEKLY;UNTIL=20261124;BYDAY=TU',
+    );
+  });
+
+  it('writes “every month” from the 31st as the last day, and reads it back so', () => {
+    const ev = {
+      ...base,
+      start: '2026-10-31T19:00',
+      end: '2026-10-31T20:00',
+      rrule: 'FREQ=MONTHLY',
+    };
+    const out = writeIcs([ev], { name: 'Ours' });
+    expect(out).toContain('RRULE:FREQ=MONTHLY;BYMONTHDAY=-1\r\n');
+    expect(days(out, 'America/New_York')).toEqual([
+      '2026-10-31T19:00',
+      '2026-11-30T19:00',
+      '2026-12-31T19:00',
+      '2027-01-31T19:00',
+    ]);
+  });
+
+  it('keeps the meaning a bare monthly rule has in other calendars: only months with the day', () => {
+    expect(days(file('DTSTART:20261031T190000Z\r\nRRULE:FREQ=MONTHLY'), 'UTC')).toEqual([
+      '2026-10-31T19:00',
+      '2026-12-31T19:00',
+      '2027-01-31T19:00',
+    ]);
+  });
+
+  it('says so when a file has days it cannot show', () => {
+    const extra = parseIcs(file('DTSTART:20261031T190000Z\r\nRDATE:20261101T190000Z'));
+    expect(extra.warnings).toEqual(['Event "1": extra dates (RDATE) are not shown']);
+    const later = parseIcs(
+      file('RECURRENCE-ID;RANGE=THISANDFUTURE:20261031T190000Z\r\nDTSTART:20261031T200000Z'),
+    );
+    expect(later.warnings.join()).toContain('only shown on its first day');
   });
 });

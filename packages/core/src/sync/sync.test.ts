@@ -213,9 +213,12 @@ describe('mergeRecord', () => {
         writer,
       ).action,
     ).toBe('take-remote');
-    expect(
-      mergeRecord(base, gone(2, 'me'), list({ sort_key: 'V' }, 3, 'them'), true, writer).action,
-    ).toBe('keep-local');
+    // Stamped as a new write: with its old time, the other phone would take
+    // the deletion for a replay and bring the list back.
+    const kept = mergeRecord(base, gone(2, 'me'), list({ sort_key: 'V' }, 3, 'them'), true, writer);
+    expect(kept.action).toBe('merged');
+    expect(kept.record.deleted).toBe(true);
+    expect(kept.record.updated_at).toBeGreaterThan(3);
     // A real edit (a rename) that is later still wins, as before.
     expect(
       mergeRecord(base, gone(2, 'me'), list({ name: 'Presents' }, 3, 'them'), true, writer).action,
@@ -604,5 +607,148 @@ describe('protocol schemas', () => {
     });
     expect(v.is(PullQuery, { space_id: 's1', since: '-1' })).toBe(false);
     expect(v.is(PullQuery, { space_id: 's1', since: '0', limit: '501' })).toBe(false);
+  });
+});
+
+describe('two phones always end up the same', () => {
+  type Phone = {
+    id: string;
+    base: DecodedRecord;
+    rev: number;
+    local: DecodedRecord;
+    dirty: boolean;
+  };
+
+  /** One phone's sync, as account/sync.ts does it: push, merge on conflict, pull. */
+  function syncOnce(server: { rec: DecodedRecord; rev: number }, p: Phone, now: number): boolean {
+    let moved = false;
+    const resolve = () => {
+      const out = mergeRecord(p.base, p.local, server.rec, p.dirty, { now, device_id: p.id });
+      p.base = server.rec;
+      p.rev = server.rev;
+      p.local = out.record;
+      p.dirty = out.action !== 'take-remote';
+      moved = true;
+    };
+    for (let i = 0; i < 10; i++) {
+      if (p.dirty) {
+        if (p.rev === server.rev) {
+          server.rec = p.local;
+          server.rev++;
+          p.base = p.local;
+          p.rev = server.rev;
+          p.dirty = false;
+          moved = true;
+        } else resolve();
+      } else if (p.rev !== server.rev) resolve();
+      else return moved;
+    }
+    throw new Error('one phone never settled');
+  }
+
+  function settle(base: DecodedRecord, a: DecodedRecord, b: DecodedRecord, first: 'a' | 'b') {
+    const server = { rec: base, rev: 1 };
+    const pa: Phone = { id: 'a', base, rev: 1, local: a, dirty: a !== base };
+    const pb: Phone = { id: 'b', base, rev: 1, local: b, dirty: b !== base };
+    const order = first === 'a' ? [pa, pb] : [pb, pa];
+    for (let round = 0; round < 10; round++) {
+      const moved = order.map((p, i) => syncOnce(server, p, 1000 + round * 10 + i));
+      if (!moved.includes(true)) {
+        expect(pa.local).toEqual(pb.local);
+        expect(server.rec).toEqual(pa.local);
+        return server.rec;
+      }
+    }
+    throw new Error('the phones never settled');
+  }
+
+  const write = (kind: string, data: object | null, t: number, dev: string) =>
+    ({ kind, deleted: data === null, data, updated_at: t, device_id: dev }) as DecodedRecord;
+
+  it('keeps a rename made offline when the other phone ticks it later', () => {
+    const d = {
+      list_id: 'l1',
+      text: 'milk',
+      done: false,
+      assignee: null,
+      due: null,
+      sort_key: 'V',
+    };
+    const end = settle(
+      write('item', d, 100, 'a'),
+      write('item', { ...d, text: 'oat milk', done: true }, 200, 'a'),
+      write('item', { ...d, done: true }, 300, 'b'),
+      'b',
+    );
+    expect(end.data).toMatchObject({ text: 'oat milk', done: true });
+  });
+
+  it('whatever each changed, in whatever order, and no one-sided edit is lost', () => {
+    const base: Record<string, unknown> = {
+      list_id: 'l1',
+      text: 'milk',
+      done: false,
+      assignee: null,
+      due: null,
+      sort_key: 'V',
+    };
+    // Each field: unchanged, a new value, or another one.
+    const values: Record<string, unknown[]> = {
+      text: ['milk', 'oat milk', 'soya milk'],
+      done: [false, true],
+      due: [null, '2026-11-03', '2026-11-05'],
+      assignee: [null, 'a', 'b'],
+      qty: [undefined, '2', null],
+    };
+    // A small seeded generator: the same cases every run.
+    let seed = 7;
+    const rnd = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return Math.floor((seed / 2147483648) * n);
+    };
+    const edit = () => {
+      const d = { ...base };
+      for (const [k, vs] of Object.entries(values)) {
+        const v = vs[rnd(vs.length)];
+        if (v === undefined) delete d[k];
+        else d[k] = v;
+      }
+      return d;
+    };
+    const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
+    for (let n = 0; n < 2000; n++) {
+      const [a, b] = [rnd(12) ? edit() : null, rnd(12) ? edit() : null];
+      const [ta, tb] = [101 + rnd(4), 101 + rnd(4)];
+      const wa = write('item', a, ta, 'a');
+      const wb = write('item', b, tb, 'b');
+      const from = write('item', base, 100, 'a');
+      const ends = (['a', 'b'] as const).map((first) => settle(from, wa, wb, first));
+      expect(ends[0]?.data).toEqual(ends[1]?.data);
+      const end = ends[0]?.data as Record<string, unknown> | null;
+      const aLast = ta > tb;
+      if (!a || !b) {
+        // Deleted on one side: the later write stands.
+        expect(end).toEqual(aLast ? a : b);
+        continue;
+      }
+      for (const k of Object.keys(values)) {
+        const [ca, cb] = [!same(a[k], base[k]), !same(b[k], base[k])];
+        const want = ca && cb ? (aLast ? a : b)[k] : ca ? a[k] : cb ? b[k] : base[k];
+        expect(end?.[k], `${k}: ${JSON.stringify({ a, b, ta, tb })}`).toEqual(want);
+      }
+    }
+  });
+
+  it('a list deleted here and later moved there stays deleted on both', () => {
+    const list = { name: 'Gifts', sort_key: 'M', private: false, icon: null, kind: 'custom' };
+    for (const first of ['a', 'b'] as const) {
+      const end = settle(
+        write('list', list, 100, 'a'),
+        write('list', null, 200, 'a'),
+        write('list', { ...list, sort_key: 'V' }, 300, 'b'),
+        first,
+      );
+      expect(end.deleted).toBe(true);
+    }
   });
 });

@@ -2,7 +2,16 @@
 import { RRule } from 'rrule';
 import { describe, expect, it } from 'vitest';
 import { commonFree, dailyWindows, freeWithin, mergeIntervals } from './free';
-import { daysTouched, expand, isValidRRule, nextDueDate, type Schedulable } from './recurrence';
+import {
+  daysTouched,
+  effectiveRule,
+  expand,
+  isValidRRule,
+  nextDue,
+  nextDueDate,
+  nextOccurrenceDate,
+  type Schedulable,
+} from './recurrence';
 import {
   addDays,
   addWallMinutes,
@@ -368,7 +377,7 @@ describe('hostile recurrence rules (review 0004)', () => {
           const [y, mo, d] = start.slice(0, 10).split('-').map(Number);
           const [h, mi] = start.slice(11).split(':').map(Number);
           const dtstart = new Date(Date.UTC(y ?? 0, (mo ?? 1) - 1, d, h, mi));
-          const want = new RRule({ ...RRule.parseString(rrule), dtstart })
+          const want = new RRule({ ...RRule.parseString(effectiveRule(rrule, start)), dtstart })
             .between(new Date(utc(from)), new Date(utc(to) - 1), true)
             .map((x) => x.toISOString().slice(0, 16));
           expect(got, `${rrule} from ${start}, ${from}`).toEqual(want);
@@ -478,5 +487,179 @@ describe('one day of a series, changed on its own', () => {
       ],
     };
     expect(starts(allDay)).toEqual(['2026-11-07', '2026-11-22', '2026-11-28']);
+  });
+});
+
+describe('month ends: every month from the 31st', () => {
+  const days = (rrule: string, start: string, from: string, to: string) =>
+    expand(
+      { start, end: addDays(start, 1), all_day: true, tz: null, rrule },
+      utc(`${from}T00:00`),
+      utc(`${to}T00:00`),
+      'UTC',
+    ).map((o) => o.localStart);
+
+  it('a plain rule falls on the last day of shorter months', () => {
+    expect(days('FREQ=MONTHLY', '2026-01-31', '2026-01-01', '2026-07-01')).toEqual([
+      '2026-01-31',
+      '2026-02-28',
+      '2026-03-31',
+      '2026-04-30',
+      '2026-05-31',
+      '2026-06-30',
+    ]);
+    expect(days('FREQ=MONTHLY', '2027-12-30', '2028-01-01', '2028-04-01')).toEqual([
+      '2028-01-30',
+      '2028-02-29',
+      '2028-03-30',
+    ]);
+    expect(days('FREQ=MONTHLY;COUNT=3', '2027-01-29', '2027-01-01', '2028-01-01')).toEqual([
+      '2027-01-29',
+      '2027-02-28',
+      '2027-03-29',
+    ]);
+    expect(days('FREQ=YEARLY', '2028-02-29', '2028-01-01', '2033-01-01')).toEqual([
+      '2028-02-29',
+      '2029-02-28',
+      '2030-02-28',
+      '2031-02-28',
+      '2032-02-29',
+    ]);
+  });
+
+  it('a rule that names its days keeps its own meaning', () => {
+    expect(days('FREQ=MONTHLY;BYMONTHDAY=31', '2026-01-31', '2026-01-01', '2026-06-01')).toEqual([
+      '2026-01-31',
+      '2026-03-31',
+      '2026-05-31',
+    ]);
+    expect(days('FREQ=MONTHLY', '2026-01-28', '2026-01-01', '2026-04-01')).toEqual([
+      '2026-01-28',
+      '2026-02-28',
+      '2026-03-28',
+    ]);
+  });
+
+  it('writes the rule out for other calendars, meaning the same', () => {
+    for (const [rule, start] of [
+      ['FREQ=MONTHLY', '2027-01-29'],
+      ['FREQ=MONTHLY;INTERVAL=2', '2026-12-30'],
+      ['FREQ=MONTHLY;COUNT=9', '2026-12-31'],
+      ['FREQ=YEARLY', '2028-02-29'],
+    ] as const) {
+      const full = effectiveRule(rule, start);
+      expect(full).not.toBe(rule);
+      expect(isValidRRule(full), full).toBe(true);
+      const [y, m, d] = start.split('-').map(Number);
+      const plain = new RRule({
+        ...RRule.parseString(full),
+        dtstart: new Date(Date.UTC(y ?? 0, (m ?? 1) - 1, d)),
+      });
+      const want = plain
+        .between(new Date(utc('2026-01-01T00:00')), new Date(utc('2032-12-31T00:00')), true)
+        .map((x) => x.toISOString().slice(0, 10));
+      expect(days(rule, start, '2026-01-01', '2033-01-01')).toEqual(want);
+    }
+    expect(effectiveRule('FREQ=MONTHLY', '2026-01-28')).toBe('FREQ=MONTHLY');
+  });
+
+  it('allows picking from month days only when every month has enough', () => {
+    expect(isValidRRule('FREQ=MONTHLY;BYMONTHDAY=28,29,30,31;BYSETPOS=-1')).toBe(true);
+    expect(isValidRRule('FREQ=MONTHLY;BYMONTHDAY=29,30,31;BYSETPOS=-1')).toBe(false);
+    expect(isValidRRule('FREQ=MONTHLY;BYMONTHDAY=28,-1;BYSETPOS=2')).toBe(false);
+    expect(isValidRRule('FREQ=MONTHLY;BYDAY=MO;BYMONTHDAY=1,2;BYSETPOS=2')).toBe(false);
+    expect(isValidRRule('FREQ=DAILY;BYMONTHDAY=1,2;BYSETPOS=1')).toBe(false);
+  });
+
+  it('a chore goes to the last day of a short month, then back to its own day', () => {
+    const feb = nextDue('FREQ=MONTHLY', '2027-01-31', '2027-01-31');
+    expect(feb).toEqual({ due: '2027-02-28', repeat: 'FREQ=MONTHLY;BYMONTHDAY=31' });
+    const mar = nextDue(feb?.repeat ?? '', '2027-02-28', '2027-02-28');
+    expect(mar).toEqual({ due: '2027-03-31', repeat: 'FREQ=MONTHLY;BYMONTHDAY=31' });
+    expect(nextDueDate(mar?.repeat ?? '', '2027-03-31', '2027-03-31')).toBe('2027-04-30');
+    // Months that have the day leave the rule alone.
+    expect(nextDue('FREQ=MONTHLY', '2026-11-30', '2026-11-30')).toEqual({
+      due: '2026-12-30',
+      repeat: 'FREQ=MONTHLY',
+    });
+  });
+
+  it('a yearly chore on 29 February carries on', () => {
+    const next = nextDue('FREQ=YEARLY', '2028-02-29', '2028-02-29');
+    expect(next?.due).toBe('2029-02-28');
+    expect(nextDueDate(next?.repeat ?? '', '2031-02-28', '2031-02-28')).toBe('2032-02-29');
+    // More than two years apart: still found.
+    expect(nextDueDate('FREQ=YEARLY;INTERVAL=5', '2026-05-01', '2026-05-01')).toBe('2031-05-01');
+  });
+});
+
+describe('plans in the hour the clocks skip', () => {
+  const one = (start: string, end: string, tz: string, rrule: string | null = null) =>
+    expand(
+      { start, end, all_day: false, tz, rrule },
+      utc('2026-03-01T00:00'),
+      utc('2026-04-05T00:00'),
+      tz,
+    ).map((o) => [o.start, o.end]);
+
+  it('keep their length instead of disappearing', () => {
+    expect(one('2026-03-08T02:30', '2026-03-08T03:00', 'America/New_York')).toEqual([
+      [utc('2026-03-08T07:30'), utc('2026-03-08T08:00')],
+    ]);
+    expect(one('2026-03-29T01:00', '2026-03-29T02:00', 'Europe/London')).toEqual([
+      [utc('2026-03-29T01:00'), utc('2026-03-29T02:00')],
+    ]);
+    // An end that still comes after the start is kept as written.
+    expect(one('2026-03-29T01:30', '2026-03-29T05:00', 'Europe/London')).toEqual([
+      [utc('2026-03-29T01:30'), utc('2026-03-29T04:00')],
+    ]);
+  });
+  it('a nightly series has no hole', () => {
+    expect(
+      one('2026-03-01T01:30', '2026-03-01T02:00', 'Europe/London', 'FREQ=DAILY;COUNT=31'),
+    ).toHaveLength(31);
+  });
+});
+
+describe('the next day a plan happens', () => {
+  const plan: Schedulable = {
+    start: '2020-06-14',
+    end: '2020-06-15',
+    all_day: true,
+    tz: null,
+    rrule: null,
+  };
+  const TZ = 'Europe/London';
+  it('is its date, once', () => {
+    expect(nextOccurrenceDate(plan, '2020-06-14', TZ)).toBe('2020-06-14');
+    expect(nextOccurrenceDate(plan, '2020-06-15', TZ)).toBeNull();
+  });
+  it('is the next one of a series, minding its end and its changed days', () => {
+    const yearly = { ...plan, rrule: 'FREQ=YEARLY' };
+    expect(nextOccurrenceDate(yearly, '2026-06-14', TZ)).toBe('2026-06-14');
+    expect(nextOccurrenceDate(yearly, '2026-06-15', TZ)).toBe('2027-06-14');
+    const skipped = { ...yearly, except: [{ at: '2027-06-14', to: null }] };
+    expect(nextOccurrenceDate(skipped, '2026-06-15', TZ)).toBe('2028-06-14');
+    const moved = {
+      ...yearly,
+      except: [{ at: '2027-06-14', to: { start: '2027-06-12', end: '2027-06-13' } }],
+    };
+    expect(nextOccurrenceDate(moved, '2026-06-15', TZ)).toBe('2027-06-12');
+    const over = { ...yearly, rrule: 'FREQ=YEARLY;COUNT=2' };
+    expect(nextOccurrenceDate(over, '2026-06-15', TZ)).toBeNull();
+    // Before it has begun: its first day.
+    expect(nextOccurrenceDate(yearly, '2019-01-01', TZ)).toBe('2020-06-14');
+  });
+  it('is a date where you are, and one already under way does not count', () => {
+    const late = {
+      start: '2026-06-14T23:00',
+      end: '2026-06-15T01:00',
+      all_day: false,
+      tz: 'America/New_York',
+      rrule: 'FREQ=WEEKLY',
+    };
+    expect(nextOccurrenceDate(late, '2026-06-15', TZ)).toBe('2026-06-15');
+    expect(nextOccurrenceDate(late, '2026-06-16', TZ)).toBe('2026-06-22');
+    expect(nextOccurrenceDate({ ...late, rrule: null }, '2026-06-15', TZ)).toBe('2026-06-15');
   });
 });

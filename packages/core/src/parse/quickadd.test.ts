@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
+import { expand as expandRule, isValidRRule } from '../time';
 import { parseQuickAdd, type QuickAddContext, type QuickAddResult } from './quickadd';
 
 type Expected = Partial<{
@@ -347,9 +348,208 @@ const cases: [string, QuickAddContext, Expected][] = [
   ['todayish', TUE, { title: 'todayish' }],
 ];
 
+/** Ordinary phrases that were misread (the audit of December 2026). */
+const WED: QuickAddContext = { today: '2026-11-04' };
+const SAT: QuickAddContext = { today: '2026-11-07' };
+const DEC22: QuickAddContext = { today: '2026-12-22' };
+const audited: [string, QuickAddContext, Expected][] = [
+  // the part of the day says which half a bare hour is in
+  ['dinner tonight at 8', TUE, { title: 'dinner', date: '2026-11-03', time: '20:00' }],
+  ['film tonight 9:15', TUE, { title: 'film', date: '2026-11-03', time: '21:15' }],
+  [
+    'drinks tonight at 10 to 1',
+    TUE,
+    { title: 'drinks', date: '2026-11-03', time: '22:00', endTime: '01:00' },
+  ],
+  ['tomorrow night at 8 drinks', TUE, { title: 'drinks', date: '2026-11-04', time: '20:00' }],
+  ['tomorrow morning at 6 flight', TUE, { title: 'flight', date: '2026-11-04', time: '06:00' }],
+  ['sat morning run at 6', TUE, { title: 'morning run', date: '2026-11-07', time: '06:00' }],
+  ['fri evening at 8 dinner', TUE, { title: 'dinner', date: '2026-11-06', time: '20:00' }],
+  ['this evening at 7 yoga', TUE, { title: 'yoga', date: '2026-11-03', time: '19:00' }],
+  ['call at 6 in the morning', TUE, { title: 'call', time: '06:00' }],
+  ['dinner fri night', TUE, { title: 'dinner', date: '2026-11-06', time: '19:00' }],
+  // … unless it is part of a name
+  ['fri night shift 10pm', TUE, { title: 'night shift', date: '2026-11-06', time: '22:00' }],
+  ['sat afternoon tea 2pm', TUE, { title: 'afternoon tea', date: '2026-11-07', time: '14:00' }],
+  ['movie night fri', TUE, { title: 'movie night', date: '2026-11-06', allDay: true }],
+  ['flight tomorrow 07:30', TUE, { title: 'flight', date: '2026-11-04', time: '07:30' }],
+  // several days, and the first of them
+  [
+    'gym every mon, wed and fri 7am',
+    TUE,
+    { title: 'gym', date: '2026-11-04', time: '07:00', rrule: 'FREQ=WEEKLY;BYDAY=MO,WE,FR' },
+  ],
+  [
+    'gym every mon-fri 7am',
+    SAT,
+    {
+      title: 'gym',
+      date: '2026-11-09',
+      time: '07:00',
+      rrule: 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR',
+    },
+  ],
+  [
+    'yoga every tue and thu 6pm',
+    WED,
+    { title: 'yoga', date: '2026-11-05', time: '18:00', rrule: 'FREQ=WEEKLY;BYDAY=TU,TH' },
+  ],
+  [
+    'standup weekdays 9am',
+    SAT,
+    {
+      title: 'standup',
+      date: '2026-11-09',
+      time: '09:00',
+      rrule: 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR',
+    },
+  ],
+  [
+    'yoga tuesdays 6pm',
+    WED,
+    { title: 'yoga', date: '2026-11-10', time: '18:00', rrule: 'FREQ=WEEKLY;BYDAY=TU' },
+  ],
+  [
+    'gym mondays and thursdays at 7',
+    TUE,
+    { title: 'gym', date: '2026-11-05', time: '19:00', rrule: 'FREQ=WEEKLY;BYDAY=MO,TH' },
+  ],
+  ['happy mondays gig', TUE, { title: 'happy mondays gig' }],
+  // where a repeat ends
+  [
+    'swim every sat until 20 dec 9am',
+    TUE,
+    {
+      title: 'swim',
+      date: '2026-11-07',
+      time: '09:00',
+      rrule: 'FREQ=WEEKLY;BYDAY=SA;UNTIL=20261220T235959Z',
+    },
+  ],
+  [
+    'class every mon from nov 16 until dec 14 7pm',
+    TUE,
+    {
+      title: 'class',
+      date: '2026-11-16',
+      time: '19:00',
+      rrule: 'FREQ=WEEKLY;BYDAY=MO;UNTIL=20261214T235959Z',
+    },
+  ],
+  // every so many
+  ['water plants every 3 days', TUE, { title: 'water plants', rrule: 'FREQ=DAILY;INTERVAL=3' }],
+  ['meds every other day', TUE, { title: 'meds', rrule: 'FREQ=DAILY;INTERVAL=2' }],
+  ['bins every 3 weeks', TUE, { title: 'bins', rrule: 'FREQ=WEEKLY;INTERVAL=3' }],
+  ['bins every 2nd week', TUE, { title: 'bins', rrule: 'FREQ=WEEKLY;INTERVAL=2' }],
+  ['haircut every 2 months', TUE, { title: 'haircut', rrule: 'FREQ=MONTHLY;INTERVAL=2' }],
+  ['tea every 0 days', TUE, { title: 'tea every 0 days' }],
+  ['every morning run', TUE, { title: 'run', time: '09:00', rrule: 'FREQ=DAILY' }],
+  ['every night at 9 meds', TUE, { title: 'meds', time: '21:00', rrule: 'FREQ=DAILY' }],
+  [
+    'book club first monday of every month 7pm',
+    TUE,
+    { title: 'book club', date: '2026-12-07', time: '19:00', rrule: 'FREQ=MONTHLY;BYDAY=1MO' },
+  ],
+  [
+    'every month on the last friday drinks',
+    TUE,
+    { title: 'drinks', date: '2026-11-27', rrule: 'FREQ=MONTHLY;BYDAY=-1FR' },
+  ],
+  ['drinks last friday of the month', TUE, { title: 'drinks', date: '2026-11-27', allDay: true }],
+  // ranges
+  [
+    'trip 28 dec - 3 jan',
+    TUE,
+    { title: 'trip', date: '2026-12-28', endDate: '2027-01-03', allDay: true },
+  ],
+  [
+    'trip from fri 20 nov to mon 23 nov 2026',
+    TUE,
+    { title: 'trip', date: '2026-11-20', endDate: '2026-11-23', allDay: true },
+  ],
+  [
+    'holiday 3 to 10 dec',
+    TUE,
+    { title: 'holiday', date: '2026-12-03', endDate: '2026-12-10', allDay: true },
+  ],
+  [
+    'trip dec 20-27',
+    DEC22,
+    { title: 'trip', date: '2026-12-20', endDate: '2026-12-27', allDay: true },
+  ],
+  [
+    'ski dec 28 - jan 3',
+    { today: '2027-01-01' },
+    { title: 'ski', date: '2026-12-28', endDate: '2027-01-03', allDay: true },
+  ],
+  [
+    'camping this weekend',
+    TUE,
+    { title: 'camping', date: '2026-11-07', endDate: '2026-11-08', allDay: true },
+  ],
+  ['camping this weekend', SUN, { title: 'camping', date: '2026-11-08', allDay: true }],
+  ['drinks this weekend 8pm', TUE, { title: 'drinks', date: '2026-11-07', time: '20:00' }],
+  ['this weekend’s plans', TUE, { title: 'this weekend’s plans' }],
+  // a year must be one
+  ['party 12 nov 1930', TUE, { title: 'party 1930', date: '2026-11-12', allDay: true }],
+  [
+    'Sam 5 may 1985 every year',
+    TUE,
+    { title: 'Sam', date: '1985-05-05', allDay: true, rrule: 'FREQ=YEARLY' },
+  ],
+  // noon and midnight in ranges
+  ['lunch noon-1pm', TUE, { title: 'lunch', time: '12:00', endTime: '13:00' }],
+  ['lunch noon to 2', TUE, { title: 'lunch', time: '12:00', endTime: '14:00' }],
+  ['workshop 9 to noon', TUE, { title: 'workshop', time: '09:00', endTime: '12:00' }],
+  ['party 8pm until midnight', TUE, { title: 'party', time: '20:00', endTime: '00:00' }],
+  ['party 8pm-midnight', TUE, { title: 'party', time: '20:00', endTime: '00:00' }],
+  // "@" before a time
+  ['dinner @ 7pm', TUE, { title: 'dinner', time: '19:00' }],
+  ["dinner @ 7pm @ Mario's", TUE, { title: 'dinner', time: '19:00', place: "Mario's" }],
+  ['dinner @ 7 Dials', TUE, { title: 'dinner', place: '7 Dials' }],
+  // a weekday with a day of the month
+  ['cinema fri 13th', TUE, { title: 'cinema', date: '2026-11-13', allDay: true }],
+  ['dentist sat 5th 9am', TUE, { title: 'dentist', date: '2026-12-05', time: '09:00' }],
+  [
+    'sat 1st birthday party',
+    TUE,
+    { title: '1st birthday party', date: '2026-11-07', allDay: true },
+  ],
+  ['mot in 3 months', TUE, { title: 'mot', date: '2027-02-03', allDay: true }],
+  ['call in a month', { today: '2027-01-31' }, { title: 'call', date: '2027-02-28', allDay: true }],
+  // words that only look like days or repeats
+  ['buy sun cream', TUE, { title: 'buy sun cream' }],
+  ['sat nav update fri', TUE, { title: 'sat nav update', date: '2026-11-06', allDay: true }],
+  ['watch the daily show 9pm', TUE, { title: 'watch the daily show', time: '21:00' }],
+  ['gym sat', TUE, { title: 'gym', date: '2026-11-07', allDay: true }],
+  ['sat gym 9am', TUE, { title: 'gym', date: '2026-11-07', time: '09:00' }],
+  ['sun brunch', TUE, { title: 'brunch', date: '2026-11-08', allDay: true }],
+  ['daily standup 9am', TUE, { title: 'standup', time: '09:00', rrule: 'FREQ=DAILY' }],
+];
+
 describe('parseQuickAdd', () => {
   it.each(cases)('%j (%#)', (input, ctx, expected) => {
     check(input, ctx, expected);
+  });
+
+  it.each(audited)('reads %j (%#)', (input, ctx, expected) => {
+    check(input, ctx, expected);
+  });
+
+  it('every repeat it reads is one the app can keep, and falls on its first day', () => {
+    for (const [input, ctx] of [...cases, ...audited]) {
+      const { rrule, date } = parseQuickAdd(input, ctx);
+      if (!rrule) continue;
+      expect(isValidRRule(rrule), input).toBe(true);
+      const start = date ?? ctx.today;
+      const days = expandRule(
+        { start, end: start, all_day: true, tz: null, rrule },
+        Date.parse(`${start}T00:00Z`),
+        Date.parse(`${start}T00:00Z`) + 86_400_000,
+        'UTC',
+      );
+      expect(days, input).toHaveLength(1);
+    }
   });
 
   it('has a substantial table', () => {
@@ -372,6 +572,9 @@ describe('tokens', () => {
     'fri nov 20 party @ the bar',
     'ünï ☃ tomorrow 7pm',
     'nothing here',
+    'class every mon from nov 16 until dec 14 7pm @ the gym?',
+    'tomorrow night at 8 drinks',
+    "dinner @ 7pm @ Mario's",
   ];
 
   it.each(inputs)('offsets slice the original text and are sorted: %j', (input) => {
