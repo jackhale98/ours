@@ -8,10 +8,11 @@
  *   here with the space key for the partner's user id (core
  *   sealNotification) and sent after the record itself has synced, so a tap
  *   always finds the plan.
- * - Reminders: this device works out its upcoming reminders (8 days ahead),
- *   seals each with the person's own key (never the shared one, so a
- *   reminder about a private plan can't be read by the partner) and
- *   replaces the server's list whenever they change.
+ * - Reminders are planned and uploaded by account/remindersync.ts (ADR 0018);
+ *   this module says when.
+ * - A subscription can go missing: iPhones drop them now and then, and push
+ *   services expire them. If this person had notifications on here, the app
+ *   makes a new one by itself, and says so on screen if it can't.
  */
 import {
   type KeyRing,
@@ -19,11 +20,10 @@ import {
   sealNotification,
   toBase64Url,
 } from '@ours/core/crypto';
-import { expand, toInstant, toWall } from '@ours/core/time';
-import { effect, signal } from '@preact/signals';
-import { byKind, findEntry, nameOf, type Slot, store, viewer } from '../app/model';
-import { allDayParts, duration, remindersOf } from '../app/reminders';
-import { fmtTime, zone } from '../app/select';
+import { signal } from '@preact/signals';
+import { nameOf, type Slot, store } from '../app/model';
+import { zone } from '../app/select';
+import { API_URL } from '../config';
 import { ApiError, api } from './api';
 import { kvGet, kvSet, withDb } from './db';
 
@@ -32,6 +32,7 @@ export type PushState =
   | 'needs-install' // iPhone/iPad: only after adding to the Home Screen
   | 'unavailable' // this server has no push keys configured
   | 'denied' // the person blocked notifications for this site
+  | 'lost' // they were on, stopped, and couldn't be turned back on without a tap
   | 'off'
   | 'on';
 
@@ -42,6 +43,12 @@ export interface QuietHours {
 
 export const pushState = signal<PushState>('off');
 export const quietHours = signal<QuietHours | null>(null);
+/** This person wants notifications on this device (whether or not they work). */
+export const pushWanted = signal(false);
+/** False when the server says notifications have stopped going out, for everyone. */
+export const pushRunning = signal(true);
+/** Reminders for what's on screen haven't reached the server yet. */
+export const remindersPending = signal(false);
 
 interface Context {
   ring: KeyRing;
@@ -52,14 +59,11 @@ interface Context {
   partnerId: () => string | null;
   /** Resolves once local changes have reached the server. */
   synced: () => Promise<void>;
+  /** The last change from the server this device has stored. */
+  cursor: () => Promise<number>;
 }
 let ctx: Context | null = null;
 let vapidKey: string | null = null;
-
-const REMINDER_HORIZON_MS = 8 * 86_400_000;
-const MAX_REMINDERS = 64;
-/** All-day plans: reminders count back from 9 AM on the day. */
-const ALL_DAY_TIME = '09:00';
 
 function isIos(): boolean {
   return (
@@ -77,24 +81,31 @@ function supported(): boolean {
   return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 }
 
-/** The server hasn't been asked yet (offline at the start, say). */
-let unasked = false;
-/** Back online or in front: ask again, and send reminders that couldn't be sent. */
+/** When the server was last asked about this device's subscription (0: it couldn't be). */
+let askedAt = 0;
+const ASK_EVERY_MS = 10 * 60_000;
+/** Back online or in front: see that notifications still work here. */
 function catchUp(): void {
-  if (!ctx || document.visibilityState !== 'visible') return;
-  if (unasked) void refreshPushState();
-  else if (pushState.value === 'on') scheduleReminders();
+  if (!ctx) return;
+  if (document.visibilityState !== 'visible') {
+    // Put away with something still on its way: phones stop apps soon after.
+    if (remindersPending.value) remindersAfterSync();
+    return;
+  }
+  if (Date.now() - askedAt > ASK_EVERY_MS || pushState.value === 'lost') void refreshPushState();
 }
 let watching = false;
 
 /** Called by the session once sync is running. */
 export async function startNotifications(next: Context): Promise<void> {
   ctx = next;
+  askedAt = 0;
   if (!watching) {
     watching = true;
     window.addEventListener('online', catchUp);
     document.addEventListener('visibilitychange', catchUp);
   }
+  remindersAfterSync();
   await refreshPushState();
 }
 
@@ -106,7 +117,11 @@ export async function unsubscribeLocally(): Promise<void> {
 
 export function stopNotifications(): void {
   ctx = null;
+  clearTimeout(retryTimer);
   pushState.value = 'off';
+  pushWanted.value = false;
+  pushRunning.value = true;
+  remindersPending.value = false;
   quietHours.value = null;
 }
 
@@ -115,19 +130,66 @@ async function registration(): Promise<ServiceWorkerRegistration | null> {
   return (await navigator.serviceWorker.getRegistration()) ?? null;
 }
 
-export async function refreshPushState(): Promise<void> {
+/** Whether this person turned notifications on here, and hasn't turned them off. */
+async function wanted(): Promise<boolean> {
+  const said = await kvGet<boolean>('push-wanted');
+  if (said !== undefined) return said;
+  // Before this was kept: turning them off cleared the second of these.
+  const was =
+    !!(await kvGet('push-endpoint')) && typeof (await kvGet('reminders-sig')) === 'string';
+  if (was) await want(true);
+  return was;
+}
+async function want(on: boolean): Promise<void> {
+  pushWanted.value = on;
+  await kvSet('push-wanted', on);
+}
+
+const sameKey = (sub: PushSubscription, key: string) => {
+  const made = sub.options?.applicationServerKey;
+  return !made || toBase64Url(new Uint8Array(made)) === key;
+};
+
+/** The service worker, once it runs. It may never (a blocked or failed install). */
+function ready(): Promise<ServiceWorkerRegistration> {
+  return Promise.race([
+    navigator.serviceWorker.ready,
+    new Promise<never>((_, fail) =>
+      setTimeout(
+        () => fail(new Error('Notifications aren’t ready yet. Reload Ours and try again.')),
+        10_000,
+      ),
+    ),
+  ]);
+}
+
+let refreshing: Promise<void> | null = null;
+/** Finds out whether notifications work on this device, and repairs them if they should. */
+export function refreshPushState(): Promise<void> {
+  refreshing ??= checkPush().finally(() => {
+    refreshing = null;
+  });
+  return refreshing;
+}
+
+async function checkPush(): Promise<void> {
   if (!supported()) {
     pushState.value = isIos() && !standalone() ? 'needs-install' : 'unsupported';
     return;
   }
+  const on = await wanted().catch(() => false);
+  pushWanted.value = on;
+  const granted = () => Notification.permission === 'granted';
   try {
     const cfg = await api<{
       key: string | null;
       subscribed: boolean;
+      running?: boolean;
       quiet: { start: number; end: number; tz: string } | null;
     }>('/push/config');
-    unasked = false;
+    askedAt = Date.now();
     vapidKey = cfg.key;
+    pushRunning.value = cfg.running !== false;
     quietHours.value = cfg.quiet ? { start: cfg.quiet.start, end: cfg.quiet.end } : null;
     if (!cfg.key) {
       pushState.value = 'unavailable';
@@ -137,27 +199,54 @@ export async function refreshPushState(): Promise<void> {
       pushState.value = 'denied';
       return;
     }
-    const sub = await (await registration())?.pushManager.getSubscription();
-    const granted = Notification.permission === 'granted';
-    // The browser renewed or replaced the subscription: tell the server.
-    if (sub && granted && (!cfg.subscribed || (await kvGet('push-endpoint')) !== sub.endpoint)) {
-      await sendSubscription(sub);
+    const reg = await registration();
+    const sub = await reg?.pushManager.getSubscription();
+    if (!on && !(sub && granted() && cfg.subscribed)) {
+      pushState.value = 'off';
       return;
     }
-    pushState.value = cfg.subscribed && sub && granted ? 'on' : 'off';
-    if (pushState.value === 'on') scheduleReminders();
+    if (!on) await want(true);
+    const told = sub && (await kvGet('push-endpoint')) === sub.endpoint;
+    if (sub && granted() && sameKey(sub, cfg.key)) {
+      if (told && cfg.subscribed) {
+        pushState.value = 'on';
+        return;
+      }
+      // The browser renewed or replaced it: tell the server.
+      if (!told) return await sendSubscription(sub);
+      // The server had this one and dropped it: the push service said it's
+      // gone, whatever the browser thinks. Only a new one will do.
+    }
+    if (!granted()) {
+      pushState.value = 'lost';
+      return;
+    }
+    await sub?.unsubscribe().catch(() => false);
+    try {
+      await sendSubscription(await subscribe(cfg.key));
+    } catch (err) {
+      pushState.value = 'lost';
+      if (err instanceof ApiError) askedAt = 0;
+    }
   } catch {
-    // Offline: what this device can tell by itself. Reminders are planned
-    // meanwhile, and the server is asked once it can be.
-    unasked = true;
+    // Offline: what this device can tell by itself. The server is asked once
+    // it can be.
+    askedAt = 0;
     if (Notification.permission === 'denied') {
       pushState.value = 'denied';
       return;
     }
     const sub = await (await registration())?.pushManager.getSubscription().catch(() => null);
     const known = sub && (await kvGet('push-endpoint').catch(() => undefined)) === sub.endpoint;
-    pushState.value = known && Notification.permission === 'granted' ? 'on' : 'off';
+    pushState.value = known && granted() ? 'on' : on ? 'lost' : 'off';
   }
+}
+
+async function subscribe(key: string): Promise<PushSubscription> {
+  return (await ready()).pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: keyBytes(key),
+  });
 }
 
 async function sendSubscription(sub: PushSubscription): Promise<void> {
@@ -167,9 +256,11 @@ async function sendSubscription(sub: PushSubscription): Promise<void> {
     body: { endpoint: sub.endpoint, p256dh: json.keys?.p256dh, auth: json.keys?.auth },
   });
   await kvSet('push-endpoint', sub.endpoint);
+  // For the service worker, should the browser replace it while the app is closed.
+  await kvSet('push-renew', { api: API_URL, key: vapidKey });
   pushState.value = 'on';
-  lastReminderSig = null;
-  scheduleReminders();
+  (await reminders()).askAgain();
+  remindersAfterSync(true);
 }
 
 function keyBytes(b64: string): Uint8Array<ArrayBuffer> {
@@ -183,44 +274,39 @@ export async function enablePush(): Promise<void> {
   if (!vapidKey) await refreshPushState();
   if (!vapidKey)
     throw new Error(
-      unasked
-        ? 'Couldn’t reach Ours. Check your connection and try again.'
-        : 'Notifications aren’t set up on this server.',
+      askedAt
+        ? 'Notifications aren’t set up on this server.'
+        : 'Couldn’t reach Ours. Check your connection and try again.',
     );
   const permission = await Notification.requestPermission();
   if (permission !== 'granted') {
-    pushState.value = permission === 'denied' ? 'denied' : 'off';
+    pushState.value =
+      permission === 'denied' ? 'denied' : pushState.value === 'lost' ? 'lost' : 'off';
     throw new Error(
       permission === 'denied'
         ? 'Notifications are blocked for this site. Allow them in your browser settings.'
         : 'Notifications were not allowed.',
     );
   }
-  const reg = await navigator.serviceWorker.ready;
-  let sub = await reg.pushManager.getSubscription();
-  // A subscription made with another server key cannot be reused.
-  if (sub) {
-    const key = sub.options.applicationServerKey;
-    if (key && toBase64Url(new Uint8Array(key)) !== vapidKey) {
-      await sub.unsubscribe();
-      sub = null;
-    }
+  let sub = await (await ready()).pushManager.getSubscription();
+  // One made with another server key, or that stopped working, can't be used again.
+  if (sub && (!sameKey(sub, vapidKey) || pushState.value === 'lost')) {
+    await sub.unsubscribe();
+    sub = null;
   }
-  sub ??= await reg.pushManager.subscribe({
-    userVisibleOnly: true,
-    applicationServerKey: keyBytes(vapidKey),
-  });
+  sub ??= await subscribe(vapidKey);
   await sendSubscription(sub);
+  await want(true);
 }
 
 export async function disablePush(): Promise<void> {
+  await want(false);
   const sub = await (await registration())?.pushManager.getSubscription();
   await sub?.unsubscribe().catch(() => false);
+  // Reminders stay while another of this person's devices wants them.
   await api('/push/subscription', { method: 'DELETE' }).catch(() => undefined);
-  // Reminders stay: this person's other devices may still want them.
-  lastReminderSig = null;
-  await kvSet('reminders-sig', null);
   pushState.value = 'off';
+  (await reminders()).askAgain();
 }
 
 export async function setQuietHours(q: QuietHours | null): Promise<void> {
@@ -230,29 +316,19 @@ export async function setQuietHours(q: QuietHours | null): Promise<void> {
 
 /* ---------- sending ---------- */
 
-type Recipient = 'partner' | 'me' | 'reminder';
-
 /**
- * Seals for one recipient. Partner notifications and tests use the space
- * key; reminders use the personal key. The recipient's user id is bound in.
+ * Seals a message for my partner, or a test for my own devices, with the space
+ * key. The recipient's user id is bound in.
  */
-function sealFor(input: NotificationInput, recipient: Recipient) {
-  return ctx ? sealWith(ctx, input, recipient) : null;
-}
-
-/** Exported for tests: reminders must never use the shared space key (review 0003, H1). */
-export function sealWith(
-  c: Pick<Context, 'ring' | 'spaceId' | 'userId' | 'partnerId'>,
-  input: NotificationInput,
-  recipient: Recipient,
-) {
+function sealFor(input: NotificationInput, recipient: 'partner' | 'me') {
+  const c = ctx;
+  if (!c) return null;
   const to = recipient === 'partner' ? c.partnerId() : c.userId;
   if (!to) return null;
-  const scope = recipient === 'reminder' ? 'user' : 'space';
-  const key = scope === 'user' ? c.ring.currentPersonalKey() : c.ring.currentSpaceKey(c.spaceId);
+  const key = c.ring.currentSpaceKey(c.spaceId);
   const s = sealNotification(
     key.key,
-    { space_id: c.spaceId, scope, recipient: to },
+    { space_id: c.spaceId, scope: 'space', recipient: to },
     key.version,
     input,
   );
@@ -271,7 +347,7 @@ interface Waiting {
   /** The record it's about: never announced before it can be opened. */
   about: string | null;
   expires: number;
-  sealed: NonNullable<ReturnType<typeof sealWith>>;
+  sealed: NonNullable<ReturnType<typeof sealFor>>;
 }
 const WAITING = 'notices';
 const MAX_WAITING = 20;
@@ -372,7 +448,15 @@ export async function sendTest(): Promise<void> {
   );
   if (!sealed) return;
   try {
-    await api('/push/notify', { body: { space_id: ctx.spaceId, to: 'me', ...sealed } });
+    const { queued } = await api<{ queued: number }>('/push/notify', {
+      body: { space_id: ctx.spaceId, to: 'me', ...sealed },
+    });
+    if (!queued) {
+      // It may just have found out that the subscription is gone.
+      askedAt = 0;
+      await refreshPushState();
+      throw new Error('The test didn’t go out. Try again in a minute.');
+    }
   } catch (err) {
     if (err instanceof ApiError && err.status === 429)
       throw new Error('That’s a lot of tests. Try again later.');
@@ -382,203 +466,53 @@ export async function sendTest(): Promise<void> {
 
 /* ---------- reminders ---------- */
 
-interface Planned {
-  fire_at: number;
-  title: string;
-  body: string;
-  record_id: string;
-  start: number;
-}
+/** Loaded on its own, once the app is up. */
+const reminders = () => import('./remindersync');
 
-/** What a reminder says, e.g. "In 15 minutes · 7 PM · Vic’s" or "Tomorrow · Saturday". */
-function reminderBody(
-  minutes: number,
-  allDay: boolean,
-  when: string,
-  place: string | null,
-): string {
-  let lead: string;
-  if (allDay) {
-    const { daysBefore } = allDayParts(minutes);
-    lead =
-      daysBefore === 0
-        ? 'Today'
-        : daysBefore === 1
-          ? 'Tomorrow'
-          : daysBefore % 7 === 0
-            ? daysBefore === 7
-              ? 'In a week'
-              : `In ${daysBefore / 7} weeks`
-            : `In ${daysBefore} days`;
-  } else {
-    lead = minutes === 0 ? 'Starting now' : `In ${duration(minutes)}`;
-  }
-  return [lead, daysOrNull(minutes, allDay, when), place].filter(Boolean).join(' · ');
-}
-
-/** All-day reminders on the day itself don't repeat the day's name. */
-const daysOrNull = (minutes: number, allDay: boolean, when: string) =>
-  allDay && allDayParts(minutes).daysBefore === 0 ? null : when;
-
-/** The reminders this person wants in the next 8 days, soonest first. */
-export function plannedReminders(now = Date.now()): Planned[] {
-  const me = viewer.value;
-  const out: Planned[] = [];
-  for (const e of byKind('event')) {
-    if (e.rec.kind !== 'event') continue;
-    const d = e.rec.data;
-    const list = remindersOf(d, me);
-    if (!list.length || d.status === 'declined') continue;
-    const longest = Math.max(...list) * 60_000;
-    const occurrences = expand(d, now, now + REMINDER_HORIZON_MS + longest + 86_400_000, zone);
-    for (const o of occurrences) {
-      const day = toWall(o.start, zone).slice(0, 10);
-      const anchor = d.all_day ? toInstant(`${day}T${ALL_DAY_TIME}`, zone) : o.start;
-      const when = d.all_day
-        ? new Date(anchor).toLocaleDateString(undefined, { weekday: 'long', timeZone: zone })
-        : fmtTime(toWall(o.start, zone).slice(11, 16));
-      for (const minutes of list) {
-        const fire = anchor - minutes * 60_000;
-        if (fire < now || fire > now + REMINDER_HORIZON_MS) continue;
-        out.push({
-          fire_at: fire,
-          start: o.start,
-          record_id: e.id,
-          title: d.title,
-          body: reminderBody(minutes, d.all_day, when, d.location),
-        });
-      }
-    }
-  }
-  out.push(...choreReminders(me, now));
-  return out.sort((a, b) => a.fire_at - b.fire_at).slice(0, MAX_REMINDERS);
-}
-
-/** What a chore's reminder says: "Due in 15 minutes · 7 PM · Home", "Due tomorrow · Home". */
-function choreBody(minutes: number, time: string | null, due: string, list: string | null) {
-  let lead: string;
-  let when: string | null = null;
-  if (time) {
-    lead = minutes <= 0 ? 'Due now' : `Due in ${duration(minutes)}`;
-    when = fmtTime(time);
-  } else {
-    const { daysBefore } = allDayParts(minutes);
-    lead =
-      daysBefore === 0
-        ? 'Due today'
-        : daysBefore === 1
-          ? 'Due tomorrow'
-          : `Due in ${daysBefore} days`;
-    if (daysBefore > 1)
-      when = new Date(toInstant(`${due}T${ALL_DAY_TIME}`, zone)).toLocaleDateString(undefined, {
-        weekday: 'long',
-        timeZone: zone,
-      });
-  }
-  return [lead, when, list].filter(Boolean).join(' · ');
-}
+/** The records the server's reminders were last made right for. */
+let settledFor: unknown = null;
+let running: Promise<void> | null = null;
+let again = false;
+let failures = 0;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+const RETRY_MS = [5_000, 15_000, 60_000, 300_000];
 
 /**
- * Whether a list shows due dates: its features, or for lists made before
- * features, its kind (as `featuresOf` in app/lists.ts, which this module
- * doesn't import: that would load the whole lists module at start-up).
+ * After a sync: sees that the server has the right reminders, for this person
+ * and for the plans they share. Until then the app says it's still syncing.
  */
-function showsDue(l: { features?: readonly string[] | undefined; kind: string }): boolean {
-  return (l.features ?? (l.kind === 'ideas' || l.kind === 'gifts' ? [] : ['due'])).includes('due');
-}
-
-/**
- * Chores with a due date and reminders, for whoever's on them (both of you
- * when nobody or both are). Only the next due date: ticking a repeating one
- * moves it on, and its reminders with it. Done ones, and ones on archived or
- * saved-for-later lists, don't remind.
- */
-function choreReminders(me: Slot, now: number): Planned[] {
-  const out: Planned[] = [];
-  for (const e of byKind('item')) {
-    if (e.rec.kind !== 'item') continue;
-    const d = e.rec.data;
-    if (d.done || !d.due || !d.reminders?.length) continue;
-    if (d.before_days !== undefined && d.before_days !== null) continue;
-    if (d.assignee && d.assignee !== 'both' && d.assignee !== me) continue;
-    const list = findEntry(d.list_id);
-    if (list?.rec.kind !== 'list' || list.rec.data.archived || list.rec.data.stash) continue;
-    // Only where the time and reminders can be seen and changed: a list that
-    // shows due dates, not one counted from a plan.
-    if (!showsDue(list.rec.data) || findEntry(list.rec.data.plan_id ?? '')?.rec.kind === 'event')
-      continue;
-    const anchor = toInstant(`${d.due}T${d.time ?? ALL_DAY_TIME}`, zone);
-    for (const minutes of new Set(d.reminders)) {
-      const fire = anchor - minutes * 60_000;
-      if (fire < now || fire > now + REMINDER_HORIZON_MS) continue;
-      out.push({
-        fire_at: fire,
-        start: anchor,
-        record_id: e.id,
-        title: d.text,
-        body: choreBody(minutes, d.time ?? null, d.due, list.rec.data.name),
-      });
-    }
+export function remindersAfterSync(force = false): void {
+  if (!ctx) return;
+  if (force || store.peek() !== settledFor) remindersPending.value = true;
+  if (running) {
+    again = true;
+    return;
   }
-  return out;
+  clearTimeout(retryTimer);
+  running = (async () => {
+    try {
+      do {
+        again = false;
+        const c = ctx;
+        if (!c) return;
+        const from = store.peek();
+        await (await reminders()).keepReminders(c);
+        settledFor = from;
+      } while (again);
+      failures = 0;
+      remindersPending.value = store.peek() !== settledFor;
+    } catch {
+      // Offline, or the server is busy. The next sync tries again, and so does this.
+      const wait = RETRY_MS[Math.min(failures++, RETRY_MS.length - 1)];
+      retryTimer = setTimeout(() => remindersAfterSync(), wait);
+    } finally {
+      running = null;
+    }
+  })();
 }
 
-let lastReminderSig: string | null = null;
-let reminderTimer: ReturnType<typeof setTimeout> | undefined;
-
-function scheduleReminders(): void {
-  clearTimeout(reminderTimer);
-  reminderTimer = setTimeout(() => void syncReminders(), 1500);
-}
-
-/** Seals planned reminders for the server: personal key, for this person only. */
-export function reminderItems(
-  c: Pick<Context, 'ring' | 'spaceId' | 'userId' | 'partnerId'>,
-  planned: readonly Planned[],
-) {
-  return planned.flatMap((p) => {
-    const sealed = sealWith(
-      c,
-      {
-        title: truncate(p.title, 120),
-        body: truncate(p.body, 400),
-        record_id: p.record_id,
-        kind: 'reminder',
-        not_before: p.fire_at,
-        ttl_ms: 2 * 3_600_000,
-      },
-      'reminder',
-    );
-    return sealed ? [{ fire_at: p.fire_at, ...sealed }] : [];
-  });
-}
-
-/** After a key rotation the server dropped the old reminders: upload them again (review 0005, L2). */
+/** After a key rotation the server dropped the old ones: upload them again (review 0005, L2). */
 export async function forgetReminders(): Promise<void> {
-  lastReminderSig = null;
-  await kvSet('reminders-sig', null);
+  settledFor = null;
+  (await reminders()).askAgain();
 }
-
-/** Replaces the server's list when this device's planned reminders changed. */
-export async function syncReminders(): Promise<void> {
-  const c = ctx;
-  if (!c || pushState.value !== 'on') return;
-  const planned = plannedReminders();
-  const sig = JSON.stringify(planned.map((p) => [p.fire_at, p.title, p.body, p.record_id]));
-  lastReminderSig ??= (await kvGet<string | null>('reminders-sig')) ?? null;
-  if (sig === lastReminderSig) return;
-  const items = reminderItems(c, planned);
-  try {
-    await api('/push/reminders', { method: 'PUT', body: { space_id: c.spaceId, items } });
-    lastReminderSig = sig;
-    await kvSet('reminders-sig', sig);
-  } catch {
-    // Tried again on the next change, back online, or when the app comes back.
-  }
-}
-
-// Re-plan whenever the plans change.
-effect(() => {
-  void store.value;
-  if (ctx && pushState.value === 'on') scheduleReminders();
-});

@@ -17,6 +17,8 @@ Everything in the build plan (phases 0–7):
 
 Fixed since the first candidate, among others:
 
+- Reminders can be relied on (ADR 0018). They follow a plan your partner moves or deletes even while your app is closed, are set 60 days ahead instead of 8, reach every one of your devices, and are tried again until the plan starts. “Synced” now means your reminders are up to date too. If notifications stop on a device, the app turns them back on or tells you. “Add to my calendar” brings your reminders along.
+- An all-day reminder keeps its time of day when the clocks change.
 - Merging edits from two phones could put an old version back, and one oversized record could stop everything behind it from syncing.
 - Signing out, setting up and joining now survive a lost connection halfway through.
 - Repeats on the 29th to 31st keep to the last day of shorter months, and exported calendars end their repeats on the right day in every time zone.

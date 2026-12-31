@@ -5,6 +5,14 @@ import { Component, type ComponentChildren } from 'preact';
 import { lazy, Suspense } from 'preact/compat';
 import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
 import { kvGet, kvSet } from '../account/db';
+import {
+  disablePush,
+  enablePush,
+  pushRunning,
+  pushState,
+  pushWanted,
+  remindersPending,
+} from '../account/notify';
 import { refusedText } from '../account/outbox';
 import {
   ALREADY_SIGNED_IN,
@@ -29,7 +37,14 @@ import {
   syncNow,
   takeSignInLink,
 } from '../account/session';
-import { heldForUpdate, needsNewKeys, refused, saveFailed, syncStatus } from '../account/sync';
+import {
+  heldForUpdate,
+  needsNewKeys,
+  refused,
+  saveFailed,
+  syncStatus,
+  unsent,
+} from '../account/sync';
 import { LogoMark } from '../Logo';
 import './appearance';
 import { updateReady } from '../update';
@@ -330,6 +345,66 @@ function SaveFailedBanner() {
         Ours open until this message goes.{' '}
         <button type="button" class="linkbtn" onClick={() => void retrySave()}>
           Try again
+        </button>
+      </span>
+    </div>
+  );
+}
+
+/** Reminders this person counts on won't show on this device: say so, and offer the fix. */
+function NotificationsBanner() {
+  const [busy, setBusy] = useState(false);
+  if (mode.value === 'demo' || !pushWanted.value) return null;
+  const state = pushState.value;
+  const run = async (fn: () => Promise<void>, ok: string) => {
+    setBusy(true);
+    try {
+      await fn();
+      toast(ok);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'That didn’t work. Try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (state === 'on' && !pushRunning.value)
+    return (
+      <div class="keybanner problem" role="status">
+        <Icon name="bell" size={16} />
+        <span>
+          Reminders aren’t going out at the moment. It’s a problem with the server, not your phone.
+          Keep an eye on your plans here until this message goes.
+        </span>
+      </div>
+    );
+  if (state !== 'lost' && state !== 'denied') return null;
+  return (
+    <div class="keybanner problem" role="status">
+      <Icon name="bell" size={16} />
+      <span>
+        {state === 'lost'
+          ? 'Notifications stopped on this device, so reminders won’t show here. '
+          : 'Notifications for Ours are blocked on this device, so reminders won’t show here. Allow them in its settings. '}
+        {state === 'lost' && (
+          <>
+            <button
+              type="button"
+              class="linkbtn"
+              disabled={busy}
+              onClick={() => void run(enablePush, 'Notifications on.')}
+            >
+              Turn back on
+            </button>{' '}
+            or{' '}
+          </>
+        )}
+        <button
+          type="button"
+          class="linkbtn"
+          disabled={busy}
+          onClick={() => void run(disablePush, 'Notifications off on this device.')}
+        >
+          {state === 'lost' ? 'leave them off' : 'Leave them off'}
         </button>
       </span>
     </div>
@@ -827,9 +902,9 @@ export function App() {
         ? 'Not saved'
         : status === 'synced' && refused.value.length
           ? 'Not all synced'
-          : status === 'synced'
+          : status === 'synced' && !remindersPending.value && !unsent.value
             ? 'Synced'
-            : status === 'syncing'
+            : status === 'synced' || status === 'syncing'
               ? 'Syncing'
               : status === 'offline'
                 ? 'Offline'
@@ -909,6 +984,7 @@ export function App() {
           <NewKeysBanner />
           <HeldBanner />
           <RefusedBanner />
+          <NotificationsBanner />
           <DemoWhileSettingUp />
           <RotationBanner />
           {!onboarding && <PhraseBanner />}

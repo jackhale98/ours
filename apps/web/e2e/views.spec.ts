@@ -74,7 +74,7 @@ test('month: choose a day, see its plans, move months and come back to today', a
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Next month' }).click();
   await expect(title).not.toHaveText(thisMonth ?? '');
-  await page.getByRole('button', { name: 'Today' }).click();
+  await page.getByRole('button', { name: 'Today', exact: true }).click();
   await expect(title).toHaveText(thisMonth ?? '');
 });
 

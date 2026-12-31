@@ -115,3 +115,36 @@ describe('places open in maps', () => {
     );
   });
 });
+
+describe('reminders in the calendar copy', () => {
+  it('come along as alerts, all-day ones at the same time of day as in Ours', () => {
+    const timed = icsFor(
+      eventFor('p1', plan(), { detail: 'title', day: null, now: 0, reminders: [0, 15, 1530] }),
+    );
+    expect(timed.match(/TRIGGER:.*/g)?.map((l) => l.trim())).toEqual([
+      'TRIGGER:PT0M',
+      'TRIGGER:-PT15M',
+      'TRIGGER:-P1DT1H30M',
+    ]);
+    const allDay = icsFor(
+      eventFor('p1', plan({ all_day: true, start: '2026-11-20', end: '2026-11-21', tz: null }), {
+        detail: 'title',
+        day: null,
+        now: 0,
+        reminders: [0, 900],
+      }),
+    );
+    // 9 AM on the day, and 6 PM the evening before.
+    expect(allDay.match(/TRIGGER:.*/g)?.map((l) => l.trim())).toEqual([
+      'TRIGGER:PT9H',
+      'TRIGGER:-PT6H',
+    ]);
+    expect(allDay.match(/BEGIN:VALARM/g)).toHaveLength(2);
+    // “Busy” gives nothing away in the alert either.
+    const busy = icsFor(
+      eventFor('p1', plan(), { detail: 'busy', day: null, now: 0, reminders: [15] }),
+    );
+    expect(busy).toContain('DESCRIPTION:Busy');
+    expect(busy).not.toContain(plan().title);
+  });
+});

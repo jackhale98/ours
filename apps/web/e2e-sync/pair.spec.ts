@@ -8,99 +8,19 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, expect, type Page, test } from '@playwright/test';
-import { API, allowSignIns, magicLink, newPage, recoveryPhrase, signUp } from './helpers';
+import {
+  API,
+  allowSignIns,
+  fakePushManager,
+  magicLink,
+  newPage,
+  openWebPush,
+  recoveryPhrase,
+  signUp,
+  unb64,
+} from './helpers';
 
 const STATE_DIR = new URL('../../api/.wrangler/state/e2e', import.meta.url).pathname;
-
-/**
- * Headless browsers can't reach a real push service, so this stands in for
- * the browser's PushManager: a subscription with real P-256 keys on an
- * allowed push-service address. The private key stays in the test, which
- * plays the push service and the browser's decryption step.
- */
-async function fakePushManager(page: Page) {
-  await page.context().grantPermissions(['notifications'], { origin: 'http://localhost:4174' });
-  await page.addInitScript(() => {
-    const b64 = (b: ArrayBuffer | Uint8Array) =>
-      btoa(String.fromCharCode(...new Uint8Array(b)))
-        .replace(/\+/g, '-')
-        .replace(/\//g, '_')
-        .replace(/=+$/, '');
-    const load = () => {
-      const raw = localStorage.getItem('e2e-push');
-      return raw ? (JSON.parse(raw) as { endpoint: string; p256dh: string; auth: string }) : null;
-    };
-    const asSub = (s: { endpoint: string; p256dh: string; auth: string }) => ({
-      endpoint: s.endpoint,
-      options: { applicationServerKey: null },
-      toJSON: () => ({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }),
-      unsubscribe: async () => {
-        localStorage.removeItem('e2e-push');
-        return true;
-      },
-    });
-    PushManager.prototype.getSubscription = async () => {
-      const s = load();
-      return (s ? asSub(s) : null) as unknown as PushSubscription;
-    };
-    PushManager.prototype.subscribe = async () => {
-      const keys = (await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, [
-        'deriveBits',
-      ])) as CryptoKeyPair;
-      const s = {
-        endpoint: `https://fcm.googleapis.com/fcm/send/e2e-${Date.now()}`,
-        p256dh: b64(await crypto.subtle.exportKey('raw', keys.publicKey)),
-        auth: b64(crypto.getRandomValues(new Uint8Array(16))),
-        jwk: await crypto.subtle.exportKey('jwk', keys.privateKey),
-      };
-      localStorage.setItem('e2e-push', JSON.stringify(s));
-      return asSub(s) as unknown as PushSubscription;
-    };
-  });
-}
-
-const unb64 = (t: string) => Buffer.from(t, 'base64url');
-
-/** RFC 8291 decryption, as the receiving browser does it. */
-async function openWebPush(
-  pushBody: Buffer,
-  sub: { p256dh: string; auth: string; jwk: JsonWebKey },
-): Promise<string> {
-  const subtle = globalThis.crypto.subtle;
-  const u8 = (b: Uint8Array): Uint8Array<ArrayBuffer> => new Uint8Array(b);
-  const body = u8(pushBody);
-  const salt = body.slice(0, 16);
-  const idlen = body[20] ?? 0;
-  const asPublic = body.slice(21, 21 + idlen);
-  const ecdhAlg = { name: 'ECDH', namedCurve: 'P-256' };
-  const priv = await subtle.importKey('jwk', sub.jwk, ecdhAlg, false, ['deriveBits']);
-  const sender = await subtle.importKey('raw', asPublic, ecdhAlg, false, []);
-  const ecdh = new Uint8Array(await subtle.deriveBits({ name: 'ECDH', public: sender }, priv, 256));
-  const hkdf = async (
-    s: Uint8Array<ArrayBuffer>,
-    ikm: Uint8Array<ArrayBuffer>,
-    info: Uint8Array<ArrayBuffer>,
-    bits: number,
-  ) =>
-    new Uint8Array(
-      await subtle.deriveBits(
-        { name: 'HKDF', hash: 'SHA-256', salt: s, info },
-        await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']),
-        bits,
-      ),
-    );
-  const text = (t: string) => u8(Buffer.from(t));
-  const ua = u8(unb64(sub.p256dh));
-  const info = u8(Buffer.concat([Buffer.from('WebPush: info\0'), ua, asPublic]));
-  const ikm = await hkdf(u8(unb64(sub.auth)), ecdh, info, 256);
-  const cek = await hkdf(salt, ikm, text('Content-Encoding: aes128gcm\0'), 128);
-  const nonce = await hkdf(salt, ikm, text('Content-Encoding: nonce\0'), 96);
-  const key = await subtle.importKey('raw', cek, 'AES-GCM', false, ['decrypt']);
-  const plain = Buffer.from(
-    await subtle.decrypt({ name: 'AES-GCM', iv: nonce }, key, body.slice(21 + idlen)),
-  );
-  return plain.subarray(0, -1).toString('utf8');
-}
 
 test.beforeAll(allowSignIns);
 

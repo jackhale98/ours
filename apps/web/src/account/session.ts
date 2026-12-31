@@ -48,6 +48,7 @@ import { dropStaged, loadRing, saveRing } from './keystore';
 import {
   flushNotices,
   forgetReminders,
+  remindersAfterSync,
   startNotifications,
   stopNotifications,
   unsubscribeLocally,
@@ -400,6 +401,7 @@ async function settle(session: Session, info: MeResponse, fresh: boolean): Promi
       onSynced: () => {
         void completeStart(session).catch(() => {});
         void flushNotices();
+        remindersAfterSync();
       },
     });
     engineFor = engineNow;
@@ -424,6 +426,7 @@ async function settle(session: Session, info: MeResponse, fresh: boolean): Promi
           .find((x) => x.space_id === space.space_id)
           ?.members.find((m) => m.user_id !== session.user.id)?.user_id ?? null,
       synced: () => e.sync(),
+      cursor: () => e.cursor(),
     });
     void startFeeds()
       .then(replaceFeedIfAsked)

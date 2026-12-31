@@ -59,5 +59,11 @@ export {
   openRekeyInvite,
   parseInviteFragment,
 } from './pairing';
+export {
+  openReminderClock,
+  type ReminderClock,
+  reminderTagger,
+  sealReminderClock,
+} from './reminders';
 export { keyId, safetyCode } from './safety';
 export { openUnlock, sealUnlock, UNLOCK_SALT } from './unlock';

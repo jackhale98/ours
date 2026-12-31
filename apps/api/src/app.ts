@@ -4,7 +4,7 @@ import type { AppEnv } from './auth/session';
 import type { Env } from './env';
 import { devOutbox } from './lib/email';
 import { HttpError } from './lib/http';
-import { devPushes } from './push/send';
+import { devPushes, forgetSent, remindersRunning } from './push/send';
 import { auth } from './routes/auth';
 import { calendars } from './routes/calendars';
 import { feed } from './routes/feed';
@@ -75,6 +75,12 @@ export function createApp() {
   });
 
   app.get('/health', (c) => c.json({ ok: true }));
+  // For a monitor (.github/workflows/watch-reminders.yml): 503 when reminders
+  // have stopped going out. Says nothing else.
+  app.get('/health/reminders', async (c) => {
+    const ok = await remindersRunning(c.env);
+    return c.json({ ok }, ok ? 200 : 503);
+  });
   // Local end-to-end tests only (see lib/email.ts). 404 unless explicitly enabled.
   app.get('/dev/outbox', (c) => {
     // Belt and braces: even if the provider were misconfigured on a deployed
@@ -130,6 +136,7 @@ export async function cleanup(env: Env, now = Date.now()): Promise<void> {
     env.DB.prepare(
       'DELETE FROM push_subs WHERE device_id IS NULL OR NOT EXISTS (SELECT 1 FROM sessions s WHERE s.device_id = push_subs.device_id AND s.expires_at > ?)',
     ).bind(now),
+    forgetSent(env, now),
     env.DB.prepare('DELETE FROM rate_limits WHERE window_start < ?').bind(
       Math.floor(now / 1000) - 86_400,
     ),
