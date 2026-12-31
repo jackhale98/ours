@@ -136,6 +136,8 @@ export class SyncEngine implements Backend {
   private readonly queue: Write[] = [];
   private saving: Promise<void> | null = null;
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
+  /** How far this window has taken in the server's changes (other windows move the stored cursor too). */
+  private seen = -1;
   /** Set to send what the server refused for want of space once more. */
   private freed = false;
   private readonly cleanup: (() => void)[] = [];
@@ -186,6 +188,17 @@ export class SyncEngine implements Backend {
 
   private cursorKey() {
     return `cursor:${this.ctx.spaceId}`;
+  }
+
+  /** The last change from the server that this window shows. */
+  async cursor(): Promise<number> {
+    const stored = (await kvGet<number>(this.cursorKey())) ?? 0;
+    if (stored > this.seen) {
+      // Another window got more: take it in before saying so.
+      await this.reload();
+      this.seen = stored;
+    }
+    return stored;
   }
 
   private slotFor(ownerUserId: string | null): Slot | null {
@@ -333,7 +346,11 @@ export class SyncEngine implements Backend {
     setBackend(this);
     this.tally(pending);
     const onVisible = () => {
-      if (document.visibilityState !== 'visible') return;
+      if (document.visibilityState !== 'visible') {
+        // Put away right after a change: phones stop apps soon after.
+        if (this.queue.length || unsent.value) void this.sync();
+        return;
+      }
       // Another window may have stored changes while this one was asleep.
       void this.reload().catch(() => {});
       void this.sync();
@@ -908,6 +925,7 @@ export class SyncEngine implements Backend {
         page.envelopes.map((e) => e.id),
         incoming,
       );
+      if (since <= this.seen) this.seen = page.cursor;
       since = page.cursor;
       await kvSet(this.cursorKey(), since);
       if (!page.more) {

@@ -21,6 +21,8 @@ import type { EventData } from '@ours/core/schema';
 import { isValidRRule, toInstant } from '@ours/core/time';
 import { useState } from 'preact/hooks';
 import { APP_NAME } from '../config';
+import { viewer } from './model';
+import { ALL_DAY_ANCHOR, reminderLabel, remindersOf } from './reminders';
 import { dayTimes } from './thisday';
 import { Icon, toast } from './ui';
 
@@ -41,7 +43,7 @@ function savedDetail(): Detail {
 export function eventFor(
   id: string,
   e: EventData,
-  opts: { detail: Detail; day: string | null; now?: number },
+  opts: { detail: Detail; day: string | null; now?: number; reminders?: readonly number[] },
 ): IcsExportEvent {
   const one = opts.day ? dayTimes(e, opts.day) : null;
   const full = opts.detail === 'full';
@@ -59,6 +61,8 @@ export function eventFor(
     location: full ? e.location : null,
     description: full ? e.notes : null,
     status: e.status === 'proposed' ? 'tentative' : 'confirmed',
+    // Ours counts all-day reminders back from 9 AM on the day.
+    alarms: (opts.reminders ?? []).map((m) => (e.all_day ? m - ALL_DAY_ANCHOR : m)),
     updatedAt: opts.now ?? Date.now(),
   };
 }
@@ -153,12 +157,17 @@ const CHOICES: [Detail, string, string][] = [
   ['busy', 'Just “Busy”', 'For a calendar others can see.'],
 ];
 
+const lower = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
+
 /** The plan sheet's "Add to my calendar" button and its small choice panel. */
 export function AddToCalendar({ id, e, day }: { id: string; e: EventData; day: string | null }) {
   const [open, setOpen] = useState(false);
   const [detail, setDetail] = useState<Detail>(savedDetail);
   const [which, setWhich] = useState<'day' | 'all'>(day ? 'day' : 'all');
-  const ev = () => eventFor(id, e, { detail, day: which === 'day' ? day : null });
+  const reminders = remindersOf(e, viewer.value);
+  const ev = () => eventFor(id, e, { detail, day: which === 'day' ? day : null, reminders });
+  // Android's new-event screen takes no reminders; a file does.
+  const carried = platform() !== 'android';
   const add = async (how?: Platform) => {
     try {
       localStorage.setItem(DETAIL_KEY, detail);
@@ -218,6 +227,10 @@ export function AddToCalendar({ id, e, day }: { id: string; e: EventData; day: s
         </label>
       ))}
       <p class="small muted">
+        {reminders.length > 0 &&
+          (carried
+            ? `Your calendar will remind you too: ${reminders.map((m) => lower(reminderLabel(m, e.all_day))).join(', ')}. `
+            : 'To bring your reminders along, choose “Download a file”; “Add” leaves them to your calendar app. ')}
         The copy in your calendar isn’t protected by Ours’ encryption, and won’t change if this plan
         does.
       </p>

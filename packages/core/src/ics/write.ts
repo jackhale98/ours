@@ -35,6 +35,11 @@ export interface IcsExportEvent {
   location?: string | null;
   description?: string | null;
   status?: 'confirmed' | 'tentative';
+  /**
+   * Alerts, in minutes before the start (all-day: before midnight as the day
+   * begins, so 9 AM on the day is -540).
+   */
+  alarms?: readonly number[];
   /** ms epoch; written as DTSTAMP and LAST-MODIFIED in UTC. */
   updatedAt: number;
 }
@@ -147,6 +152,22 @@ export function icsRRule(
   );
 }
 
+/** An alert (RFC 5545 §3.6.6), as "-P1DT2H30M" before or "PT9H" after the start. */
+function alarmLines(minutes: number, title: string): string[] {
+  if (!Number.isInteger(minutes)) return [];
+  const m = Math.abs(minutes);
+  const [d, h, min] = [Math.floor(m / 1440), Math.floor((m % 1440) / 60), m % 60];
+  const time = `${h ? `${h}H` : ''}${min || !m ? `${min}M` : ''}`;
+  const sign = minutes > 0 ? '-' : '';
+  return [
+    'BEGIN:VALARM',
+    'ACTION:DISPLAY',
+    `DESCRIPTION:${escapeText(title)}`,
+    `TRIGGER:${sign}P${d ? `${d}D` : ''}${time ? `T${time}` : ''}`,
+    'END:VALARM',
+  ];
+}
+
 function eventLines(e: IcsExportEvent): string[] | null {
   const uid = stripControls(String(e.uid ?? '')).trim();
   if (!uid) return null;
@@ -181,6 +202,7 @@ function eventLines(e: IcsExportEvent): string[] | null {
   if (e.description) details.push(`DESCRIPTION:${escapeText(e.description)}`);
   if (e.status === 'confirmed') details.push('STATUS:CONFIRMED');
   else if (e.status === 'tentative') details.push('STATUS:TENTATIVE');
+  for (const minutes of e.alarms ?? []) details.push(...alarmLines(minutes, String(e.title ?? '')));
   const overrides: string[] = [];
   if (rrule) {
     lines.push(`RRULE:${icsRRule(rrule, e)}`);

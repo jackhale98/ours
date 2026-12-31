@@ -125,13 +125,19 @@ export function rotateStatements(
     // A lost phone's synced passkey could unlock the new keys from these:
     // they go, and are set up again on purpose (ADR 0015).
     db.prepare('DELETE FROM key_unlocks WHERE user_id = ?1').bind(r.userId),
-    // Sealed under keys that are now old: my reminders (personal key) and
-    // anything held for quiet hours in this space (space key) (L2).
+    // Sealed under keys that are now old: my reminders and anything held for
+    // quiet hours in this space (L2). My partner's reminders stay, so they
+    // don't stop until my partner has the new keys: they were sealed for
+    // someone who can read those plans anyway, and are replaced after that.
     db
       .prepare(
         `DELETE FROM reminders WHERE space_id = ?1
            AND ((kind = 'reminder' AND target_user_id = ?2) OR kind = 'deferred')`,
       )
+      .bind(r.spaceId, r.userId),
+    // Tags made with the old keys mean nothing now: every list is uploaded again.
+    db
+      .prepare('DELETE FROM reminder_lists WHERE space_id = ?1 AND target_user_id = ?2')
       .bind(r.spaceId, r.userId),
   ];
 }
@@ -299,6 +305,8 @@ export function leaveStatements(db: D1Database, id: string, uid: string): D1Prep
         'DELETE FROM reminders WHERE space_id = ? AND (target_user_id = ? OR sender_user_id = ?)',
       )
       .bind(id, uid, uid),
+    // Whoever stays uploads theirs again: some of them may have gone just now.
+    db.prepare('DELETE FROM reminder_lists WHERE space_id = ?').bind(id),
     db
       .prepare(
         'DELETE FROM spaces WHERE id = ? AND NOT EXISTS (SELECT 1 FROM memberships WHERE space_id = ?)',

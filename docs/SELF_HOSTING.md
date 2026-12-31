@@ -137,7 +137,15 @@ Generate a VAPID key pair once (any machine with Node 20+):
 node -e '(async()=>{const k=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign"]);console.log("VAPID_PUBLIC_KEY="+Buffer.from(await crypto.subtle.exportKey("raw",k.publicKey)).toString("base64url"));console.log("VAPID_PRIVATE_KEY="+(await crypto.subtle.exportKey("jwk",k.privateKey)).d)})()'
 ```
 
-Store both as secrets: `wrangler secret put VAPID_PUBLIC_KEY --env production` and `wrangler secret put VAPID_PRIVATE_KEY --env production`. The app fetches the public key from the API. Without a terminal, the **Create Worker secrets** workflow does this for you. Changing the key pair later invalidates every device's subscription; people turn notifications on again in Privacy. On iPhone and iPad, Web Push works only once Ours is added to the Home Screen (iOS 16.4+).
+Store both as secrets: `wrangler secret put VAPID_PUBLIC_KEY --env production` and `wrangler secret put VAPID_PRIVATE_KEY --env production`. The app fetches the public key from the API. Without a terminal, the **Create Worker secrets** workflow does this for you. Changing the key pair later invalidates every device's subscription; the app makes a new one the next time it is opened, or asks. On iPhone and iPad, Web Push works only once Ours is added to the Home Screen (iOS 16.4+).
+
+### If reminders stop
+
+The cron job (once a minute) records each run. `https://<your API>/health/reminders` answers 200 while reminders are going out, and 503 when the job hasn't finished for 5 minutes or a due reminder hasn't been tried for 10. People see a banner in the app too.
+
+The **Watch reminders** workflow asks it every hour, when `CLOUDFLARE_DEPLOY` is `true` and `API_URL` is set. GitHub emails a failed scheduled run to whoever last changed the schedule in the workflow file, if their GitHub notification settings include Actions. GitHub pauses scheduled workflows in a public repository after 60 days without activity, and says so by email; turn it back on under **Actions**. Any other uptime monitor can watch the same address, and one that checks every few minutes will tell you sooner.
+
+When it fails: look at the Worker's **Triggers** (is the cron there?) and its logs for `"job":"reminders"` in the Cloudflare dashboard, then at [Cloudflare's status page](https://www.cloudflarestatus.com). Reminders that are still of use go out once it runs again.
 
 ## Backups
 

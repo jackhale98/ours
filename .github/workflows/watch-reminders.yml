@@ -1,0 +1,30 @@
+name: Watch reminders
+
+# Asks the API every hour whether reminders are still going out. A run that
+# fails is emailed by GitHub to whoever last changed the schedule below (see
+# "If reminders stop" in docs/SELF_HOSTING.md). Sends and stores nothing.
+
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Skips cleanly on forks that have not configured Cloudflare.
+    if: vars.CLOUDFLARE_DEPLOY == 'true' && vars.API_URL != ''
+    steps:
+      - name: Are reminders going out?
+        env:
+          API_URL: ${{ vars.API_URL }}
+        run: |
+          # Several tries, so a moment's trouble on the way isn't an alarm.
+          if ! curl --silent --show-error --fail --max-time 20 \
+            --retry 4 --retry-delay 60 --retry-all-errors "${API_URL%/}/health/reminders"; then
+            echo "::error::Reminders aren't going out, or the API can't be reached. See 'If reminders stop' in docs/SELF_HOSTING.md."
+            exit 1
+          fi

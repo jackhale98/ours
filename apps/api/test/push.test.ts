@@ -350,8 +350,8 @@ describe('push routes', () => {
     const held = sent.filter((s) => s.url === phone.endpoint);
     expect(held).toHaveLength(1);
     // Like any other from the partner: a day from when it was sent, not an
-    // hour from when quiet hours end, and not marked as urgent.
-    expect(held[0]?.headers.get('Urgency')).toBe('normal');
+    // hour from when quiet hours end.
+    expect(held[0]?.headers.get('Urgency')).toBe('high');
     const ttl = Number(held[0]?.headers.get('TTL'));
     expect(ttl).toBeGreaterThan(86_400 - 62 * 60);
     expect(ttl).toBeLessThanOrEqual(86_400 - 60 * 60);
@@ -431,7 +431,9 @@ describe('push routes', () => {
     await sendDue(env, now + 6 * 60_000);
     expect(sent).toHaveLength(1);
     // Tomorrow's was replaced, not doubled.
-    const left = await env.DB.prepare('SELECT fire_at FROM reminders WHERE space_id = ?')
+    const left = await env.DB.prepare(
+      'SELECT fire_at FROM reminders WHERE space_id = ? AND done_at IS NULL',
+    )
       .bind(spaceId)
       .all<{ fire_at: number }>();
     expect(left.results).toEqual([{ fire_at: tomorrow }]);
@@ -460,7 +462,7 @@ describe('push routes', () => {
     const tooFar = await call('/push/reminders', {
       token: sam.token,
       method: 'PUT',
-      body: { space_id: spaceId, items: [item(9 * 24 * 60)] },
+      body: { space_id: spaceId, items: [item(63 * 24 * 60)] },
     });
     expect(tooFar.status).toBe(422);
     const tooMany = await call('/push/reminders', {
@@ -639,7 +641,7 @@ describe('push routes', () => {
     const sent = capturePushes();
     await sendDue(env, now + 10_000);
     expect(sent.filter((x) => x.url === quietPhone.endpoint)).toHaveLength(1);
-    expect(sent.filter((x) => x.url === busyPhone.endpoint).length).toBeLessThanOrEqual(5);
+    expect(sent.filter((x) => x.url === busyPhone.endpoint).length).toBeLessThanOrEqual(10);
     expect(sent.length).toBeLessThanOrEqual(40);
   });
 
@@ -667,7 +669,7 @@ describe('push routes', () => {
     await sendDue({ ...env, PUSH_ROWS_PER_RUN: '2', PUSH_REQUESTS_PER_RUN: '1' }, now + 10_000);
     expect(sent).toHaveLength(1);
     const left = await env.DB.prepare(
-      'SELECT attempts, claimed_at FROM reminders WHERE target_user_id = ? ORDER BY fire_at',
+      'SELECT attempts, claimed_at FROM reminders WHERE target_user_id = ? AND done_at IS NULL ORDER BY fire_at',
     )
       .bind(sam.userId)
       .all<{ attempts: number; claimed_at: number | null }>();

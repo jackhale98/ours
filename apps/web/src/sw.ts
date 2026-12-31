@@ -12,7 +12,12 @@
  * This worker opens it with the key ring on this device, checks its
  * authenticated time window and replay id, and only then shows it.
  */
-import { CryptoError, fromBase64Url, openNotification } from '@ours/core/crypto';
+import {
+  CryptoError,
+  fromBase64Url,
+  type NotificationBody,
+  openNotification,
+} from '@ours/core/crypto';
 import {
   cleanupOutdatedCaches,
   createHandlerBoundToURL,
@@ -21,6 +26,7 @@ import {
 import { NavigationRoute, registerRoute } from 'workbox-routing';
 import { kvGet, kvSet } from './account/db';
 import { loadRing } from './account/keystore';
+import { reminderText } from './account/latetext';
 
 declare const self: ServiceWorkerGlobalScope;
 
@@ -66,6 +72,7 @@ interface Wrapper {
   k: number; // key version
   c: 's' | 'u'; // sealed with the space key, or this person's own key
   p: string; // nonce || ciphertext, base64url
+  r?: 1; // a reminder: all a device that can't open it can say
 }
 
 const ICON = new URL('icon-192.png', self.registration.scope).href;
@@ -118,13 +125,33 @@ async function note(outcome: PushOutcome): Promise<void> {
 }
 
 /** Browsers require a visible notification for every push; say as little as possible. */
-async function showGeneric(): Promise<void> {
+async function showGeneric(reminder: boolean): Promise<void> {
   await self.registration.showNotification('Ours', {
-    body: 'Something changed. Open Ours to see it.',
+    body: reminder
+      ? 'You have a reminder. Open Ours to see it.'
+      : 'Something changed. Open Ours to see it.',
     icon: ICON,
-    tag: 'ours-generic',
-  });
+    tag: reminder ? 'ours-reminder' : 'ours-generic',
+    // The one before it may still be there: alert again all the same.
+    renotify: true,
+  } as NotificationOptions);
 }
+
+/**
+ * Storage in the background can fail for a moment, or never answer (WebKit).
+ * Tried a few times; and whatever happens, something is shown.
+ */
+async function loadKeys() {
+  for (let i = 0; ; i++) {
+    try {
+      return await loadRing();
+    } catch (err) {
+      if (i >= 3) throw err;
+      await new Promise((r) => setTimeout(r, 250 * (i + 1)));
+    }
+  }
+}
+const OPEN_WITHIN_MS = 8_000;
 
 /** Serialises updates to the replay list across concurrent pushes. */
 async function withSeenLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -132,46 +159,39 @@ async function withSeenLock<T>(fn: () => Promise<T>): Promise<T> {
   return locks ? locks.request('ours-seen-nids', fn) : fn();
 }
 
-async function handlePush(data: PushMessageData | null): Promise<void> {
-  const now = Date.now();
-  const wrapper = parseWrapper(data);
-  let unreadable = false;
-  const ring = wrapper
-    ? await loadRing().catch(() => {
-        // Some browsers can't read the stored device key from here (WebKit).
-        unreadable = true;
-        return null;
-      })
-    : null;
-  let key: Uint8Array | null = null;
+type Opened = { body: NotificationBody } | { why: Exclude<PushOutcome, 'shown'> };
+
+async function openPush(wrapper: Wrapper, now: number): Promise<Opened> {
+  let ring: Awaited<ReturnType<typeof loadRing>>;
   try {
-    if (wrapper && ring)
-      key = wrapper.c === 'u' ? ring.personalKey(wrapper.k) : ring.spaceKey(wrapper.s, wrapper.k);
+    ring = await loadKeys();
   } catch {
-    key = null;
+    // Some browsers can't read the stored device key from here (WebKit).
+    return { why: 'keys-unreadable' };
   }
-  if (!wrapper || !ring || !key) {
-    // Signed out, keys not on this device yet, or not readable here.
-    await note(
-      !wrapper ? 'no-payload' : unreadable ? 'keys-unreadable' : !ring ? 'no-keys' : 'key-missing',
-    );
-    await showGeneric();
-    return;
+  // Signed out, or keys not on this device yet.
+  if (!ring) return { why: 'no-keys' };
+  let key: Uint8Array;
+  try {
+    key = wrapper.c === 'u' ? ring.personalKey(wrapper.k) : ring.spaceKey(wrapper.s, wrapper.k);
+  } catch {
+    return { why: 'key-missing' };
   }
-  const bytes = fromBase64Url(wrapper.p);
   const target = {
     space_id: wrapper.s,
     scope: wrapper.c === 'u' ? ('user' as const) : ('space' as const),
     // Bound to this person: a payload meant for someone else fails to open.
     recipient: ring.userId,
   };
-  const openKey = key;
-  const shown = await withSeenLock(async () => {
-    const seen = await seenIds(now);
+  return withSeenLock(async () => {
+    // Without the list a replay would show the same text again, in the same
+    // place: better than not showing a reminder.
+    const seen = await seenIds(now).catch(() => ({}) as Record<string, number>);
     let opened: ReturnType<typeof openNotification>;
     try {
+      const bytes = fromBase64Url(wrapper.p);
       opened = openNotification(
-        openKey,
+        key,
         target,
         wrapper.k,
         { nonce: bytes.subarray(0, 24), ciphertext: bytes.subarray(24) },
@@ -180,40 +200,51 @@ async function handlePush(data: PushMessageData | null): Promise<void> {
       );
     } catch (err) {
       if (!(err instanceof CryptoError)) throw err;
-      await note('not-authentic');
-      return null; // Not authentic, or not for this person.
+      return { why: 'not-authentic' }; // Or not for this person.
     }
-    if (opened.status !== 'show') {
-      await note(opened.status);
-      return null;
-    }
+    if (opened.status !== 'show') return { why: opened.status };
     seen[opened.body.nid] = opened.body.expires_at;
-    await kvSet('seen-nids', seen);
-    return opened.body;
+    await kvSet('seen-nids', seen).catch(() => {});
+    return { body: opened.body };
   });
-  await tellClients();
-  if (!shown) {
-    // Early, expired, replayed or not authentic: never show its claimed text,
-    // but don't leave the push silent (browsers penalise that).
-    await showGeneric();
-    return;
+}
+
+async function handlePush(data: PushMessageData | null): Promise<void> {
+  const now = Date.now();
+  const wrapper = parseWrapper(data);
+  const result: Opened = wrapper
+    ? await Promise.race([
+        openPush(wrapper, now).catch((): Opened => ({ why: 'keys-unreadable' })),
+        new Promise<Opened>((r) => setTimeout(() => r({ why: 'keys-unreadable' }), OPEN_WITHIN_MS)),
+      ])
+    : { why: 'no-payload' };
+  if ('why' in result) {
+    // Not readable here, early, expired, replayed or not authentic: never
+    // show its claimed text, but don't leave the push silent (browsers
+    // penalise that).
+    await showGeneric(wrapper?.r === 1);
+  } else {
+    const { body: shown } = result;
+    await self.registration.showNotification(shown.title, {
+      body:
+        shown.kind === 'reminder' ? reminderText(shown.body, now - shown.not_before) : shown.body,
+      icon: ICON,
+      tag: shown.nid,
+      data: { record_id: shown.record_id ?? null, kind: shown.kind ?? null },
+      // Actions show on Chrome, Edge and Android; elsewhere a tap opens the plan.
+      ...(shown.kind === 'proposal'
+        ? {
+            actions: [
+              { action: 'yes', title: 'Yes, add it' },
+              { action: 'open', title: 'Open' },
+            ],
+          }
+        : {}),
+    } as NotificationOptions);
   }
-  await note('shown');
-  await self.registration.showNotification(shown.title, {
-    body: shown.body,
-    icon: ICON,
-    tag: shown.nid,
-    data: { record_id: shown.record_id ?? null, kind: shown.kind ?? null },
-    // Actions show on Chrome, Edge and Android; elsewhere a tap opens the plan.
-    ...(shown.kind === 'proposal'
-      ? {
-          actions: [
-            { action: 'yes', title: 'Yes, add it' },
-            { action: 'open', title: 'Open' },
-          ],
-        }
-      : {}),
-  } as NotificationOptions);
+  // Shown first: storage may be what's stuck.
+  await note('why' in result ? result.why : 'shown');
+  await tellClients();
 }
 
 self.addEventListener('push', (event) => {
@@ -242,6 +273,38 @@ self.addEventListener('notificationclick', (event) => {
   );
 });
 
-// If the browser replaces the subscription (e.g. after expiry), the app sees
-// that its address changed the next time it opens, and tells the server then
-// (account/notify.ts).
+/**
+ * The browser replaced the subscription (after it expired, say): make a new
+ * one if it didn't, and tell the server, without waiting for the app to be
+ * opened. Not every browser says so, and this can fail: the app checks again
+ * when it opens (account/notify.ts).
+ */
+async function renewSubscription(fresh: PushSubscription | null): Promise<void> {
+  const [wanted, renew, session] = await Promise.all([
+    kvGet<boolean>('push-wanted'),
+    kvGet<{ api: string; key: string | null }>('push-renew'),
+    kvGet<{ token: string }>('session'),
+  ]);
+  if (!wanted || !renew?.key || !session?.token) return;
+  const sub =
+    fresh ??
+    (await self.registration.pushManager.getSubscription()) ??
+    (await self.registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: Uint8Array.from(fromBase64Url(renew.key)),
+    }));
+  const { keys } = sub.toJSON();
+  const res = await fetch(`${renew.api.replace(/\/$/, '')}/push/subscription`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` },
+    body: JSON.stringify({ endpoint: sub.endpoint, p256dh: keys?.p256dh, auth: keys?.auth }),
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+  });
+  if (res.ok) await kvSet('push-endpoint', sub.endpoint);
+}
+
+self.addEventListener('pushsubscriptionchange', (event) => {
+  const e = event as ExtendableEvent & { newSubscription?: PushSubscription | null };
+  e.waitUntil(renewSubscription(e.newSubscription ?? null).catch(() => undefined));
+});

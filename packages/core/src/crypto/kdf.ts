@@ -14,6 +14,7 @@ export const LABELS = {
   backup: 'ours/backup/v1',
   record: 'ours/record/v1',
   notify: 'ours/notify/v1',
+  reminders: 'ours/reminders/v1',
   safety: 'ours/safety-code/v1',
   keyId: 'ours/key-id/v1',
   unlock: 'ours/passkey-unlock/v1',

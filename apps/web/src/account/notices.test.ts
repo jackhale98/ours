@@ -60,6 +60,7 @@ beforeEach(async () => {
     userId: 'sam',
     partnerId: () => 'alex',
     synced: async () => {},
+    cursor: async () => 0,
   });
 });
 

@@ -66,7 +66,8 @@ export function relDay(date: string, base = today.value): string {
   return fmtLong(date);
 }
 
-const hour12 = (() => {
+/** This device shows times on a 12-hour clock. */
+export const hour12 = (() => {
   const hc = new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions().hourCycle;
   return hc !== 'h23' && hc !== 'h24';
 })();

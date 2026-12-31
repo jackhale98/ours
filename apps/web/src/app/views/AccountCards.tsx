@@ -552,6 +552,7 @@ const PUSH_HINT: Record<PushState, string> = {
     'On iPhone and iPad, add Ours to your Home Screen first (Share, then “Add to Home Screen”), then open it from there.',
   unavailable: 'Notifications aren’t set up on this server yet.',
   denied: 'Notifications are blocked for this site. Allow them in your browser settings.',
+  lost: 'They stopped working on this device. Turn them back on to get reminders here.',
   off: 'Get a heads-up when your partner asks about a plan or answers yours, and reminders you set.',
   on: 'On for this device. The text is encrypted: the server only knows when to send.',
 };
@@ -560,16 +561,15 @@ const PUSH_HINT: Record<PushState, string> = {
 const PUSH_OUTCOME: Record<string, string> = {
   shown: 'shown in full.',
   'keys-unreadable':
-    'it could only say “Something changed”: this browser wouldn’t let notifications read your keys in the background. Open Ours to see what changed: it’s listed at the top of the plan.',
-  'no-keys': 'it could only say “Something changed”: this device didn’t have your keys yet.',
+    'it couldn’t show the details: this browser wouldn’t let notifications read your keys in the background. Open Ours to see what changed: it’s listed at the top of the plan.',
+  'no-keys': 'it couldn’t show the details: this device didn’t have your keys yet.',
   'key-missing':
-    'it could only say “Something changed”: it was sealed with keys this device doesn’t have yet.',
-  'not-authentic': 'it didn’t check out, so only “Something changed” was shown.',
-  early: 'it could only say “Something changed”: its time didn’t fit. Check this device’s clock.',
-  expired:
-    'it could only say “Something changed”: it arrived too late (or check this device’s clock).',
-  duplicate: 'it arrived twice; the copy said “Something changed”.',
-  'no-payload': 'it could only say “Something changed”.',
+    'it couldn’t show the details: it was sealed with keys this device doesn’t have yet.',
+  'not-authentic': 'it didn’t check out, so its text wasn’t shown.',
+  early: 'it couldn’t show the details: its time didn’t fit. Check this device’s clock.',
+  expired: 'it couldn’t show the details: it arrived too late (or check this device’s clock).',
+  duplicate: 'it arrived twice; the copy’s text wasn’t shown.',
+  'no-payload': 'it couldn’t show the details.',
 };
 
 function LastPush() {
@@ -620,7 +620,7 @@ export function NotificationsCard() {
   const state = pushState.value;
   const quiet = quietHours.value;
   const [busy, setBusy] = useState(false);
-  const can = state === 'on' || state === 'off';
+  const can = state === 'on' || state === 'off' || state === 'lost';
   const current = QUIET_OPTIONS.findIndex(
     (o) =>
       (o.value === null && quiet === null) ||

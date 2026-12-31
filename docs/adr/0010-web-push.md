@@ -31,8 +31,8 @@ mycelium-web is GPL-3.0-or-later; Ours is AGPL-3.0-or-later. Both are by the sam
 
 ## Implementation notes (phase 5)
 - `apps/api/src/push/encrypt.ts` and `vapid.ts` are the vendored modules; the RFC 8291 test vector and VAPID signature test are ported in `apps/api/test/push.test.ts`. The allowlist also refuses URLs with credentials.
-- What the service worker receives is a small JSON wrapper `{v, s (space id), k (key version), p (nonce‖ciphertext)}`. It contains no record id or text.
-- Reminders: the device plans its own reminders 8 days ahead and replaces its list on the server (`PUT /push/reminders`, max 64), the model mycelium uses per subscription, but stored in D1 and per user rather than per Durable Object. Reminders therefore need the app to be opened at least once a week to stay current.
+- What the service worker receives is a small JSON wrapper `{v, s (space id), k (key version), p (nonce‖ciphertext)}`, with `r: 1` on reminders (ADR 0018). It contains no record id or text.
+- Reminders are planned on device and stored in D1 per user, rather than per subscription in a Durable Object as mycelium does. Changed by ADR 0018: either person's devices keep them up to date, 60 days ahead.
 - Quiet hours are enforced by the server (it must decide when to send), so the user's quiet window and time zone are stored in plaintext, only if set. Reminders the user set for themselves ignore quiet hours.
 - Notifications are sent only after the record they refer to has synced, so a tap always finds it.
 - Local end-to-end tests record pushes instead of sending them (`EMAIL_PROVIDER=dev-outbox`, localhost only) and deliver them to the service worker through the DevTools protocol.
